@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools==76.0.0", "setuptools-scm"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "GDCOpticalSensors"
+dynamic = ["version"]
+
+[project.scripts]
+gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Launcher.main"
+
+
+[tool.setuptools.dynamic]
+version = { attr = "GDCOpticalSensors.__version__" }
