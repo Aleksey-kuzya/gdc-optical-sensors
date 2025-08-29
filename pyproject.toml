@@ -4,6 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "GDCOpticalSensors"
+dependencies = [
+    "opencv-python",
+]
 dynamic = ["version"]
 
 [project.scripts]
