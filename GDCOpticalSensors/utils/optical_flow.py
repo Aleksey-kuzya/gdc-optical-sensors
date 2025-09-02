@@ -3,12 +3,14 @@ This module contains the code for the OpticalFlowLauncher class.
 """
 
 
+import asyncio
 import sys
 import time
 
 from GDCOpticalSensors.core.logger import get_logger
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 from GDCOpticalSensors.core.interface.video import VideoInterface
+from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
 
 
 class OpticalFlowLoop:
@@ -48,22 +50,13 @@ class Sib5xOpticalFlowLauncher:
 
     @classmethod
     def main(cls):
+        config = asyncio.run(OpticalFlowConfigManager.load())
+        pass
         logger = get_logger("Launcher")
 
         logger.info("Starting Optical Flow service")
 
-        # TODO Add ths variables to config:
-        DEVICE: str = "/dev/video0"
-        W: int = 320
-        H: int = 240
-        FPS: int = 60
-
-        video = CvGstVideo(
-            device=DEVICE,
-            width=W,
-            height=H,
-            fps=FPS,
-        )
+        video = CvGstVideo(**dict(config.video))
         video.open()
 
         loop = OpticalFlowLoop(video)
