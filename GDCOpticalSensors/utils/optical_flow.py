@@ -11,7 +11,10 @@ from typing import Optional
 
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
+from GDCOpticalSensors.core.base.mail import MailServiceThread
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.platforms.mav.flight_controller import MavLinkFlightController
+from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
 def optical_flow_loop(stop_event: mp.Event):
@@ -72,22 +75,34 @@ class OpticalFlowProcess:
               
 
 class Sib5xOpticalFlowLauncher:
+    """Optical Flow Launcher."""
+
     @classmethod
     async def main(cls):
         config = await OpticalFlowConfigManager.load()
         logger = get_logger("Launcher")
 
+        # Create workers for optical flow
+        descr_fc = MavLinkFlightController.start_process(dict(config.fc))
+        descr_of = MavLinkOpticalFlow.start_process(dict(config.of))
 
-        process = OpticalFlowProcess()
+        # Create mail service thread, it will be user for IPC
+        mail = MailServiceThread()
 
-        logger.info("Starting optical flow service")
-        process.start()
-        logger.info("Starting optical flow service - success")
+        # Configure mail service
+        mail.register_mailbox(descr_fc.mailbox)
+        mail.register_mailbox(descr_of.mailbox)
+        mail.subscribe(descr_fc.mailbox, "rangefinder")
+        mail.subscribe(descr_fc.mailbox, "optical_flow")
+        mail.start()
 
-        await asyncio.sleep(100)
+        time.sleep(1)
 
-        process.close()
-        await asyncio.sleep(10)
+        # logger.info("Starting optical flow service - success")
+        descr_fc.stop_event.set()
+        descr_of.stop_event.set()
+
+        await asyncio.sleep(1)
         logger.info("Optical Flow service closed")
 
         return 0

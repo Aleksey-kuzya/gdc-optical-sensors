@@ -4,7 +4,7 @@ GDCOpticalSensors.config.optical_flow
 This module contains the configuration for the OpticalFlow.
 """
 
-from typing import Type
+from typing import Tuple, Type
 
 from pydantic import BaseModel, Field
 
@@ -20,10 +20,27 @@ class VideoConfig(BaseModel):
     fps: int = 60
 
 
+class MavLinkFCConfig(BaseModel):
+    """MavLink configuration."""
+
+    name: str = "zhuk"
+    url: str = "udpin:0.0.0.0:14551"
+    tx_queue_size: int = 4
+    rx_queue_size: int = 4
+
+class MavLinkOFConfig(BaseModel):
+    """MavLink configuration."""
+
+    name: str = "of"
+    device: Tuple[str, int] = ("/dev/ttyS1", 115200)
+    tx_queue_size: int = 4
+
 class Config(BaseModel):
     """Optical flow configuration."""
 
     video: VideoConfig = Field(default_factory=VideoConfig)
+    fc: MavLinkFCConfig = Field(default_factory=MavLinkFCConfig)
+    of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
 
 class OpticalFlowConfigManager(ConfigManager):
     """Optical flow configuration manager."""

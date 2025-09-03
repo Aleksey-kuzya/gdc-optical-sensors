@@ -1,13 +1,11 @@
-import asyncio
-import json
-import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 from GDCOpticalSensors.core.logger import get_logger
+
 
 class OpticalFlow:
     def __init__(self):
@@ -46,6 +44,7 @@ class OpticalFlow:
         Optional[np.ndarray],
         Optional[np.ndarray],
         Optional[np.ndarray],
+        Optional[float],
     ]:
         start_time = time.perf_counter()
 
