@@ -9,19 +9,32 @@ import time
 import multiprocessing as mp
 from typing import Optional
 
+import cv2
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
 from GDCOpticalSensors.core.base.mail import MailServiceThread
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
 from GDCOpticalSensors.platforms.mav.flight_controller import MavLinkFlightController
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
+
 def optical_flow_loop(stop_event: mp.Event):
     logger = get_logger("OpticalFlowLoop")
     config = asyncio.run(OpticalFlowConfigManager.load())
+
+    # Open video
     video = CvGstVideo(**dict(config.video))
     video.open()
+
+    width = config.video.width
+    height = config.video.height
+    fps = config.video.fps
+
+    # Open optical flow
+    of = OpticalFlow()
+
     logger.info("Optical Flow Loop started")
 
     it = 0
@@ -30,9 +43,20 @@ def optical_flow_loop(stop_event: mp.Event):
 
     while not stop_event.is_set():
         frame = video.get_frame()
+        gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+        optical_flow_received_timestamp = time.perf_counter()
+
+        gray = of.pre_process(gray)
+        
+        of.process(gray, optical_flow_received_timestamp)
+        
+        roll_vector = of.get_roll_vector()  * fps / (width / 2)
+        pitch_vector = of.get_pitch_vector() * fps / (height / 2)
+
         it += 1
         if it % it_period == 0:
             end_time = time.perf_counter()
+            logger.info(f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}")
             logger.info(f"FPS: {it_period / (end_time - start_time)}")
             start_time = end_time
         
@@ -85,6 +109,7 @@ class Sib5xOpticalFlowLauncher:
         # Create workers for optical flow
         descr_fc = MavLinkFlightController.start_process(dict(config.fc))
         descr_of = MavLinkOpticalFlow.start_process(dict(config.of))
+        of_process = OpticalFlowProcess()
 
         # Create mail service thread, it will be user for IPC
         mail = MailServiceThread()
@@ -98,7 +123,17 @@ class Sib5xOpticalFlowLauncher:
 
         time.sleep(1)
 
-        # logger.info("Starting optical flow service - success")
+        logger.info("Starting optical flow service")
+        of_process.start()
+        logger.info("Starting optical flow service - success")
+
+        while True:
+            await asyncio.sleep(1)
+
+        process.close()
+        
+        await asyncio.sleep(11)
+
         descr_fc.stop_event.set()
         descr_of.stop_event.set()
 
