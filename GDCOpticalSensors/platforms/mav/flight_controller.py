@@ -51,4 +51,23 @@ class MavLinkFlightController(MavLinkEntry):
         if type == "rangefinder":
             self._conn.mav.send(data)
         elif type == "optical_flow":
-            self._conn.mav.send(data)
+            str_data = str(data)
+            if len(str_data.split(";")) == 3:
+                optical_flow_received_timestamp = float(str_data.split(";")[0])
+                roll_vector = float(str_data.split(";")[1])
+                pitch_vector = float(str_data.split(";")[2])
+                msg_to_mavlink = self._conn.mav.optical_flow_encode(
+                    time_usec=int(optical_flow_received_timestamp * 1e3),
+                    sensor_id=0,
+                    flow_x=int(roll_vector * 100),
+                    flow_y=int(pitch_vector * 100),
+                    flow_comp_m_x=0,
+                    flow_comp_m_y=0,
+                    ground_distance=1.5,
+                    quality=245,
+                )
+                self.logger.info(f"Optical flow data [cv]: {msg_to_mavlink}")
+            else:
+                msg_to_mavlink = data
+                self.logger.info(f"Optical flow data [fc]: {msg_to_mavlink}")
+            self._conn.mav.send(msg_to_mavlink)

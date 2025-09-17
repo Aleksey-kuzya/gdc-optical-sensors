@@ -10,6 +10,7 @@ import multiprocessing as mp
 from typing import Optional
 
 import cv2
+from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
 from GDCOpticalSensors.core.base.mail import MailServiceThread
@@ -20,7 +21,7 @@ from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
 
-def optical_flow_loop(stop_event: mp.Event):
+def optical_flow_loop(stop_event: mp.Event, mailbox):
     logger = get_logger("OpticalFlowLoop")
     config = asyncio.run(OpticalFlowConfigManager.load())
 
@@ -53,13 +54,15 @@ def optical_flow_loop(stop_event: mp.Event):
         roll_vector = of.get_roll_vector()  * fps / (width / 2)
         pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
+        data = f"{optical_flow_received_timestamp};{roll_vector};{pitch_vector}"
+        mailbox.put_output(data, "optical_flow")
         it += 1
         if it % it_period == 0:
             end_time = time.perf_counter()
             logger.info(f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}")
             logger.info(f"FPS: {it_period / (end_time - start_time)}")
             start_time = end_time
-        
+
         if stop_event.is_set():
             logger.info("Optical Flow Loop stopped")
             break
@@ -80,10 +83,10 @@ class OpticalFlowProcess:
         self._stop_event: mp.Event = mp.Event()
         self._proc: Optional[mp.Process] = None
 
-    def start(self):
+    def start(self, mailbox):
         self._proc = mp.Process(
             target=optical_flow_loop,
-            args=(self._stop_event,),
+            args=(self._stop_event, mailbox),
             name="of-loop-process",
             daemon=True,
         )
@@ -124,14 +127,14 @@ class Sib5xOpticalFlowLauncher:
         time.sleep(1)
 
         logger.info("Starting optical flow service")
-        of_process.start()
+        of_process.start(descr_of.mailbox)
         logger.info("Starting optical flow service - success")
 
         while True:
             await asyncio.sleep(1)
 
-        process.close()
-        
+        of_process.close()
+
         await asyncio.sleep(11)
 
         descr_fc.stop_event.set()
