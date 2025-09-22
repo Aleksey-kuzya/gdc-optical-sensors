@@ -2,11 +2,10 @@
 This module contains the code for the OpticalFlowLauncher class.
 """
 
-
 import asyncio
+import multiprocessing as mp
 import sys
 import time
-import multiprocessing as mp
 from typing import Optional
 
 import cv2
@@ -16,7 +15,9 @@ from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
 from GDCOpticalSensors.core.base.mail import MailServiceThread
 from GDCOpticalSensors.core.logger import get_logger
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
-from GDCOpticalSensors.platforms.mav.flight_controller import MavLinkFlightController
+from GDCOpticalSensors.platforms.mav.flight_controller import (
+    MavLinkFlightController,
+)
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
@@ -48,24 +49,29 @@ def optical_flow_loop(stop_event: mp.Event, mailbox):
         optical_flow_received_timestamp = time.perf_counter()
 
         gray = of.pre_process(gray)
-        
+
         of.process(gray, optical_flow_received_timestamp)
-        
-        roll_vector = of.get_roll_vector()  * fps / (width / 2)
+
+        roll_vector = of.get_roll_vector() * fps / (width / 2)
         pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
-        data = f"{optical_flow_received_timestamp};{roll_vector};{pitch_vector}"
+        data = (
+            f"{optical_flow_received_timestamp};{roll_vector};{pitch_vector}"
+        )
         mailbox.put_output(data, "optical_flow")
         it += 1
         if it % it_period == 0:
             end_time = time.perf_counter()
-            logger.info(f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}")
+            logger.info(
+                f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}"
+            )
             logger.info(f"FPS: {it_period / (end_time - start_time)}")
             start_time = end_time
 
         if stop_event.is_set():
             logger.info("Optical Flow Loop stopped")
             break
+
 
 class OpticalFlowProcess:
     """Optical Flow Loop."""
@@ -99,7 +105,7 @@ class OpticalFlowProcess:
             self._proc.join(timeout=timeout)
             if self._proc.is_alive():
                 self._proc.kill()
-              
+
 
 class Sib5xOpticalFlowLauncher:
     """Optical Flow Launcher."""

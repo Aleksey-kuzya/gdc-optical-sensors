@@ -1,13 +1,11 @@
 from abc import abstractmethod
 from typing import Any, Dict, Tuple
 
-
-from GDCOpticalSensors.core.interface.video import VideoInterface, Profile
+from GDCOpticalSensors.core.interface.video import Profile, VideoInterface
 from GDCOpticalSensors.core.logger import get_logger
 
 
 class VideoBase(VideoInterface):
-
     def __init__(self):
         self.logger = get_logger("VideoBase")
 

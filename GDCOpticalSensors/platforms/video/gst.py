@@ -94,17 +94,17 @@ class CvGstVideo(VideoBase):
     def _get_shape_impl(self):
         # Calculate final shape after all modifiers
         shape = list(self._original_shape)
-        
+
         for modifier in self._modifiers:
             if "scale" in modifier:
                 shape[0], shape[1] = modifier["scale"]
             if "crop" in modifier:
                 left, right, top, bottom = modifier["crop"]
-                shape[1] -= (left + right)  # width
-                shape[0] -= (top + bottom)  # height
-        
+                shape[1] -= left + right  # width
+                shape[0] -= top + bottom  # height
+
         # Add channels dimension if not present
         if len(shape) == 2:
             shape.append(3)  # Assuming 3 channels for RGB/BGR
-            
+
         return tuple(shape)

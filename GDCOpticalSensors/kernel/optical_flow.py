@@ -30,10 +30,16 @@ class OpticalFlow:
 
         # Переменные для стабильного трекинга features
         self.tracked_features = None  # Текущие отслеживаемые features
-        self.feature_lifetime = 0     # Счетчик кадров для текущих features
-        self.max_feature_lifetime = 60 * 20  # Максимальное время жизни features (кадры)
-        self.min_features_threshold = 10  # Минимум features для продолжения трекинга
-        self.feature_search_interval = 60  # Интервал поиска новых features (кадры)
+        self.feature_lifetime = 0  # Счетчик кадров для текущих features
+        self.max_feature_lifetime = (
+            60 * 20
+        )  # Максимальное время жизни features (кадры)
+        self.min_features_threshold = (
+            10  # Минимум features для продолжения трекинга
+        )
+        self.feature_search_interval = (
+            60  # Интервал поиска новых features (кадры)
+        )
 
         self.logger = get_logger("OpticalFlow")
 
@@ -56,8 +62,8 @@ class OpticalFlow:
         start_y = (h - crop_h) // 2
         start_x = (w - crop_w) // 2
         curr_image_grey = curr_image_grey[
-            start_y:start_y + crop_h,
-            start_x:start_x + crop_w,
+            start_y : start_y + crop_h,
+            start_x : start_x + crop_w,
         ]
 
         # OPTIMIZATION 2: Reduce image resolution by 50% for faster processing
@@ -84,15 +90,22 @@ class OpticalFlow:
         # OPTIMIZATION 3: Improve feature detection for stable tracking
         # Reduced number of features but higher quality for less noise
         feature_params = dict(
-            maxCorners=50,      # Уменьшено с 100 для стабильности
-            qualityLevel=0.1,   # Увеличено с 0.05 для лучшего качества features
-            minDistance=20,     # Увеличено с 5 для лучшего распределения
-            blockSize=15)        # Увеличено с 7 для более стабильных features
+            maxCorners=50,  # Уменьшено с 100 для стабильности
+            qualityLevel=0.1,  # Увеличено с 0.05 для лучшего качества features
+            minDistance=20,  # Увеличено с 5 для лучшего распределения
+            blockSize=15,
+        )  # Увеличено с 7 для более стабильных features
 
         # OPTIMIZATION 4: Optimize Lucas-Kanade parameters for stable tracking
         # Balanced winSize for stability and accuracy
-        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 0.03)  # Сбалансированные параметры
-        lk_params = dict(winSize=(25, 25), maxLevel=2, criteria=criteria)  # Оптимальный размер окна для стабильности
+        criteria = (
+            cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
+            25,
+            0.03,
+        )  # Сбалансированные параметры
+        lk_params = dict(
+            winSize=(25, 25), maxLevel=2, criteria=criteria
+        )  # Оптимальный размер окна для стабильности
 
         # Detect corners in the previous image (only when needed)
         corner_start = time.perf_counter()
@@ -103,8 +116,8 @@ class OpticalFlow:
         elif self.feature_lifetime >= self.max_feature_lifetime:
             need_new_features = True
         elif (
-            self.feature_lifetime % self.feature_search_interval == 0 and
-            len(self.tracked_features) < self.min_features_threshold
+            self.feature_lifetime % self.feature_search_interval == 0
+            and len(self.tracked_features) < self.min_features_threshold
         ):
             need_new_features = True
         else:
@@ -197,13 +210,17 @@ class OpticalFlow:
                 st_valid_flat = st[valid_indices].ravel()
 
                 # Make sure all arrays have the same length
-                min_length = min(len(st_valid_flat), len(stRev_flat), len(dist_flat))
+                min_length = min(
+                    len(st_valid_flat), len(stRev_flat), len(dist_flat)
+                )
 
                 # Perform boolean operations on flattened arrays
                 # Более строгий порог для reverse flow check для стабильности
-                new_status = (st_valid_flat[:min_length] &
-                            (stRev_flat[:min_length] == 1) &
-                            (dist_flat[:min_length] <= 0.3))
+                new_status = (
+                    st_valid_flat[:min_length]
+                    & (stRev_flat[:min_length] == 1)
+                    & (dist_flat[:min_length] <= 0.3)
+                )
 
                 # Update the original status array
                 st[valid_indices][:min_length] = new_status.reshape(-1, 1)
@@ -221,12 +238,16 @@ class OpticalFlow:
         # Обновляем tracked_features для следующего кадра
         if len(good_new) > 0:
             self.tracked_features = good_new.reshape(-1, 1, 2)
-            self.logger.debug(f"Updated tracked features: {len(good_new)} features")
+            self.logger.debug(
+                f"Updated tracked features: {len(good_new)} features"
+            )
         else:
             # Если не удалось отследить features, сбрасываем
             self.tracked_features = None
             self.feature_lifetime = 0
-            self.logger.debug("Failed to track features, will search for new ones")
+            self.logger.debug(
+                "Failed to track features, will search for new ones"
+            )
             return None, None, None, dt
 
         # Sanity check shapes and handle empty arrays properly
@@ -272,8 +293,14 @@ class OpticalFlow:
             mad_y = np.median(np.abs(flow_y_vals - median_y))
 
             # Filter outliers (points beyond threshold * MAD from median)
-            valid_x = np.abs(flow_x_vals - median_x) <= self.outlier_threshold * mad_x
-            valid_y = np.abs(flow_y_vals - median_y) <= self.outlier_threshold * mad_y
+            valid_x = (
+                np.abs(flow_x_vals - median_x)
+                <= self.outlier_threshold * mad_x
+            )
+            valid_y = (
+                np.abs(flow_y_vals - median_y)
+                <= self.outlier_threshold * mad_y
+            )
             valid_points = valid_x & valid_y
 
             if np.sum(valid_points) > 0:
@@ -305,7 +332,7 @@ class OpticalFlow:
         # Log amplitude information for debugging
         if len(flow_vectors) > 0:
             original_count = len(flow_vectors)
-            if 'valid_points' in locals():
+            if "valid_points" in locals():
                 filtered_count = np.sum(valid_points)
             else:
                 filtered_count = original_count
@@ -368,28 +395,41 @@ class OpticalFlow:
         """Возвращает текущий порог фильтрации выбросов"""
         return self.outlier_threshold
 
-    def set_feature_tracking_params(self, max_lifetime: int = 30, min_threshold: int = 10, search_interval: int = 5):
+    def set_feature_tracking_params(
+        self,
+        max_lifetime: int = 30,
+        min_threshold: int = 10,
+        search_interval: int = 5,
+    ):
         """Устанавливает параметры стабильного трекинга features"""
         self.max_feature_lifetime = max_lifetime
         self.min_features_threshold = min_threshold
         self.feature_search_interval = search_interval
-        self.logger.info(f"Feature tracking params: lifetime={max_lifetime}, min_threshold={min_threshold}, search_interval={search_interval}")
+        self.logger.info(
+            f"Feature tracking params: lifetime={max_lifetime}, min_threshold={min_threshold}, search_interval={search_interval}"
+        )
 
     def get_feature_tracking_params(self) -> dict:
         """Возвращает текущие параметры трекинга features"""
         return {
-            'max_lifetime': self.max_feature_lifetime,
-            'min_threshold': self.min_features_threshold,
-            'search_interval': self.feature_search_interval,
-            'current_lifetime': self.feature_lifetime,
-            'tracked_features_count': len(self.tracked_features) if self.tracked_features is not None else 0
+            "max_lifetime": self.max_feature_lifetime,
+            "min_threshold": self.min_features_threshold,
+            "search_interval": self.feature_search_interval,
+            "current_lifetime": self.feature_lifetime,
+            "tracked_features_count": (
+                len(self.tracked_features)
+                if self.tracked_features is not None
+                else 0
+            ),
         }
 
     def reset_feature_tracking(self):
         """Сбрасывает текущие features и заставляет искать новые"""
         self.tracked_features = None
         self.feature_lifetime = 0
-        self.logger.info("Feature tracking reset, will search for new features")
+        self.logger.info(
+            "Feature tracking reset, will search for new features"
+        )
 
     def get_flow_points(self) -> List[dict]:
         pass

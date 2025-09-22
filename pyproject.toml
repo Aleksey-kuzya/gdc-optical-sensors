@@ -18,3 +18,30 @@ gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Launcher.main"
 
 [tool.setuptools.dynamic]
 version = { attr = "GDCOpticalSensors.__version__" }
+
+# Linters options
+[project.optional-dependencies]
+lint = [
+    "wemake-python-styleguide==0.18.0",
+    "black==24.2.0",
+]
+dev = ["GDCOpticalSensors[lint]", "nox"]
+
+[tool.setuptools.packages.find]
+include = ["GDCOpticalSensors*"]
+exclude = ["playbooks"]
+
+[tool.black]
+line-length = 79
+target-version = ["py311"]
+
+[tool.isort]
+profile = "black"
+force_sort_within_sections = true
+lexicographical = true
+order_by_type = false
+group_by_package = true
+include_trailing_comma = true
+multi_line_output = 3
+lines_after_imports = 2
+line_length = 79

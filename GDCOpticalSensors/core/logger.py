@@ -60,7 +60,9 @@ class FlightAssistantLogger:
     def get_path() -> Path:
         log_dir = Path("/var/log/flight-assistant")
         if not os.access(log_dir, os.W_OK):
-            log_dir = Path.home() / ".local" / "share" / "flight-assistant" / "logs"
+            log_dir = (
+                Path.home() / ".local" / "share" / "flight-assistant" / "logs"
+            )
 
         return log_dir
 

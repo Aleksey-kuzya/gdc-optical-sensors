@@ -28,6 +28,7 @@ class MavLinkFCConfig(BaseModel):
     tx_queue_size: int = 4
     rx_queue_size: int = 4
 
+
 class MavLinkOFConfig(BaseModel):
     """MavLink configuration."""
 
@@ -35,12 +36,14 @@ class MavLinkOFConfig(BaseModel):
     device: Tuple[str, int] = ("/dev/ttyS1", 115200)
     tx_queue_size: int = 4
 
+
 class Config(BaseModel):
     """Optical flow configuration."""
 
     video: VideoConfig = Field(default_factory=VideoConfig)
     fc: MavLinkFCConfig = Field(default_factory=MavLinkFCConfig)
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
+
 
 class OpticalFlowConfigManager(ConfigManager):
     """Optical flow configuration manager."""

@@ -2,11 +2,11 @@
 Tests for video modules: VideoInterface and VideoBase.
 """
 
-import pytest
 import numpy as np
+import pytest
 
-from GDCOpticalSensors.core.interface.video import Profile
 from GDCOpticalSensors.core.base.video import VideoBase
+from GDCOpticalSensors.core.interface.video import Profile
 
 
 class ConcreteVideoImplementation(VideoBase):
@@ -48,7 +48,7 @@ class TestVideoBase:
 
         assert video._opened is False
         assert video._shape is None
-        assert hasattr(video, 'logger')
+        assert hasattr(video, "logger")
         assert video.logger.name == "FlightAssistant.VideoBase"
 
     def test_is_opened_initial_state(self, video_implementation):
@@ -267,7 +267,9 @@ class TestVideoBaseEdgeCases:
 
         return FailingVideoImplementation()
 
-    def test_implementation_failures_propagate(self, failing_video_implementation):
+    def test_implementation_failures_propagate(
+        self, failing_video_implementation
+    ):
         """Test that implementation failures propagate correctly."""
         video = failing_video_implementation
 
@@ -280,7 +282,6 @@ class TestVideoBaseEdgeCases:
             video.get_frame()
         with pytest.raises(RuntimeError, match="Video is not opened"):
             video.get_shape()
-
 
     def test_shape_caching_behavior(self, video_implementation):
         """Test shape caching behavior."""

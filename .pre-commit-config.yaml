@@ -15,12 +15,9 @@ repos:
       - id: yamllint
         args: [--format, parsable, --strict]
   - repo: https://github.com/PyCQA/flake8
-    rev: 5.0.4
+    rev: 6.0.0
     hooks:
       - id: flake8
-        args: [
-          --per-file-ignores=GDCModemCtrl/platforms/modules/arlink8030/device.py:E203
-        ]
   - repo: https://github.com/psf/black
     rev: 24.2.0
     hooks:

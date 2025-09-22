@@ -43,9 +43,13 @@ class ConfigManager(ABC):
     def _update_nested_dict(target: dict, updates: dict):
         """Recursively update nested dictionary."""
         for key, value in updates.items():
-            if key in target and isinstance(target[key], dict) and isinstance(
-                value,
-                dict,
+            if (
+                key in target
+                and isinstance(target[key], dict)
+                and isinstance(
+                    value,
+                    dict,
+                )
             ):
                 ConfigManager._update_nested_dict(target[key], value)
             else:
@@ -119,9 +123,12 @@ class ConfigManager(ABC):
             normalized_dump = cls._config.model_dump()
 
         try:
-            need_resave = json.loads(
-                json.dumps(normalized_dump, default=cls._encode),
-            ) != data
+            need_resave = (
+                json.loads(
+                    json.dumps(normalized_dump, default=cls._encode),
+                )
+                != data
+            )
         except TypeError:
             need_resave = True
 
@@ -197,7 +204,7 @@ class ConfigManager(ABC):
         return await cls.patch(nested, save=save)
 
     @classmethod
-    async def update_from_env(cls, prefix: str = "GDC_") -> 'BaseModel':
+    async def update_from_env(cls, prefix: str = "GDC_") -> "BaseModel":
         """Update config from environment variables."""
         updates: dict[str, Any] = {}
         for k, v in os.environ.items():

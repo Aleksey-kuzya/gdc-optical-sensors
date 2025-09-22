@@ -1,9 +1,9 @@
 from abc import ABC, abstractmethod
+import multiprocessing as mp
 import queue
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
-import multiprocessing as mp
 
 from GDCOpticalSensors.core.logger import get_logger
 
@@ -13,7 +13,7 @@ class MailBox:
 
     def __init__(self, name: str, maxsize: int = 4, timeout: float = 0.01):
         """Initialize mail box.
-        
+
         Args:
             maxsize: Maximum size of the queue.
             timeout: Timeout for the queue.
@@ -23,23 +23,27 @@ class MailBox:
         self._input_queue = mp.Queue(maxsize=maxsize)
         self._output_queue = mp.Queue(maxsize=maxsize)
         self._timeout = timeout
-    
+
     def put_input_wait(self, data: Any, type: str):
         """Put data to input queue. Blocking.
-        
+
         Args:
             data: Data to put.
             type: Type of the data.
         """
         try:
-            self._input_queue.put((data, type), block=True, timeout=self._timeout)
+            self._input_queue.put(
+                (data, type), block=True, timeout=self._timeout
+            )
         except queue.Full:
             self._input_queue.get()
-            self._input_queue.put((data, type), block=True, timeout=self._timeout)
+            self._input_queue.put(
+                (data, type), block=True, timeout=self._timeout
+            )
 
     def put_input(self, data: Any, type: str):
         """Put data to input queue. Non-blocking.
-        
+
         Args:
             data: Data to put.
             type: Type of the data.
@@ -52,22 +56,24 @@ class MailBox:
 
     def get_input_wait(self) -> Tuple[Any, str]:
         """Get data from input queue. Blocking.
-        
+
         Returns:
             Tuple[Any, str]: Data and type.
         """
         try:
-            data, type = self._input_queue.get(block=True, timeout=self._timeout)
+            data, type = self._input_queue.get(
+                block=True, timeout=self._timeout
+            )
         except queue.Empty:
             self.logger.debug(
                 "Input queue of the {0} is empty".format(self.name),
             )
             return None, None
         return data, type
-    
+
     def get_input(self) -> Tuple[Any, str]:
         """Get data from input queue. Non-blocking.
-        
+
         Returns:
             Tuple[Any, str]: Data and type.
         """
@@ -84,14 +90,18 @@ class MailBox:
             type: Type of the data.
         """
         try:
-            self._output_queue.put((data, type), block=True, timeout=self._timeout)
+            self._output_queue.put(
+                (data, type), block=True, timeout=self._timeout
+            )
         except queue.Full:
             self._output_queue.get()
-            self._output_queue.put((data, type), block=True, timeout=self._timeout)
+            self._output_queue.put(
+                (data, type), block=True, timeout=self._timeout
+            )
 
     def put_output(self, data: Any, type: str):
         """Put data to output queue. Non-blocking.
-        
+
         Args:
             data: Data to put.
             type: Type of the data.
@@ -104,7 +114,7 @@ class MailBox:
 
     def get_output_wait(self) -> Tuple[Any, str]:
         """Get data from output queue. Blocking.
-        
+
         Returns:
             Tuple[Any, str]: Data and type.
         """
@@ -115,7 +125,7 @@ class MailBox:
 
     def get_output(self) -> Tuple[Any, str]:
         """Get data from output queue. Non-blocking.
-        
+
         Returns:
             Tuple[Any, str]: Data and type.
         """
@@ -124,23 +134,25 @@ class MailBox:
         except queue.Empty:
             return None, None
 
+
 class MailServiceBase(ABC):
     """Mail service."""
 
     def __init__(self):
         self.logger = get_logger("MailServiceBase")
-        
+
         self._mailboxes: Dict[MailBox, List[str]] = {}
         self._pertiod_hz = 500
         self._put_max_retry = 10
         self._stop_event = mp.Event()
 
-    
-    def _sleeper_freq_hz(self, name: str, freq_hz: float, stats_period_s: float = None):
+    def _sleeper_freq_hz(
+        self, name: str, freq_hz: float, stats_period_s: float = None
+    ):
         it = 0
         if stats_period_s is not None:
             it_period_it = int(stats_period_s * freq_hz)
-        
+
         period_s = 1 / freq_hz
         start_time = time.perf_counter()
         next_time = start_time + period_s
@@ -221,6 +233,7 @@ class MailServiceBase(ABC):
             raise RuntimeError("Mailbox not registered")
         if type in mb:
             import warnings
+
             warnings.warn("Type already subscribed", RuntimeWarning)
         mb.append(type)
 
@@ -244,7 +257,7 @@ class MailServiceThread(MailServiceBase):
         self._thread = threading.Thread(target=self._mail_loop)
         self._thread.daemon = True  # Make it a daemon thread
         self._thread.start()
-    
+
     def close(self):
         self._stop_event.set()
         if self._thread is not None:
