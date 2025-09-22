@@ -7,7 +7,7 @@ name = "GDCOpticalSensors"
 dependencies = [
     "aiofiles",
     "pydantic",
-    "opencv-python",
+    "numpy<2", # as it needed by python3-opencv
     "pymavlink",
 ]
 dynamic = ["version"]
