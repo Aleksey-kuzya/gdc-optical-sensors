@@ -1,0 +1,12 @@
+[Unit]
+Description=Start optical flow via usb-camera
+
+[Service]
+User=root
+WorkingDirectory=/root
+ExecStart=/opt/gdc-python-venv/bin/gdc-optical-flow-sensor
+Restart=always
+RestartSec = 1s
+
+[Install]
+WantedBy=multi-user.target

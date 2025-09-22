@@ -13,8 +13,12 @@ dependencies = [
 dynamic = ["version"]
 
 [project.scripts]
-gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Launcher.main"
+gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Sib5xOpticalFlowLauncher.start"
 
+[tool.setuptools.data-files]
+"lib/systemd/system" = [
+    "scripts/systemd/gdc-optical-flow-sensor.service",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "GDCOpticalSensors.__version__" }

@@ -33,7 +33,9 @@ class MavLinkOFConfig(BaseModel):
     """MavLink configuration."""
 
     name: str = "of"
-    device: Tuple[str, int] = ("/dev/ttyS1", 115200)
+    # temporary disable and set random path to serial
+    # device: Tuple[str, int] = ("/dev/ttyS1", 115200)
+    device: Tuple[str, int] = ("/dev/ttyS69", 115200)
     tx_queue_size: int = 4
 
 
