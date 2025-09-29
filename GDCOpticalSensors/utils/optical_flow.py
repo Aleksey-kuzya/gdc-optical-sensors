@@ -9,7 +9,6 @@ import time
 from typing import Optional
 
 import cv2
-from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
 from GDCOpticalSensors.core.base.mail import MailServiceThread
@@ -56,14 +55,18 @@ def optical_flow_loop(stop_event: mp.Event, mailbox):
         pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
         data = (
-            f"{optical_flow_received_timestamp};{roll_vector};{pitch_vector}"
+            "{0};{1};{2}".format(
+                optical_flow_received_timestamp,
+                roll_vector,
+                pitch_vector,
+            ),
         )
         mailbox.put_output(data, "optical_flow")
         it += 1
         if it % it_period == 0:
             end_time = time.perf_counter()
             logger.info(
-                f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}"
+                f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}",
             )
             logger.info(f"FPS: {it_period / (end_time - start_time)}")
             start_time = end_time
@@ -117,7 +120,14 @@ class Sib5xOpticalFlowLauncher:
 
         # Create workers for optical flow
         descr_fc = MavLinkFlightController.start_process(dict(config.fc))
+        if not descr_fc.start_event.wait(timeout=3.0):
+            logger.fatal("Flight controller process not started")
+            return 3
+
         descr_of = MavLinkOpticalFlow.start_process(dict(config.of))
+        if not descr_of.start_event.wait(timeout=3.0):
+            logger.fatal("Mavlink optical flow process not started")
+            return 3
         of_process = OpticalFlowProcess()
 
         # Create mail service thread, it will be user for IPC
@@ -153,7 +163,7 @@ class Sib5xOpticalFlowLauncher:
 
     @classmethod
     def start(cls):
-        asyncio.run(cls.main())
+        return asyncio.run(cls.main())
 
 
 if __name__ == "__main__":

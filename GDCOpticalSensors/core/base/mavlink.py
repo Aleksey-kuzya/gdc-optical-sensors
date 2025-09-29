@@ -1,4 +1,3 @@
-import asyncio
 from dataclasses import dataclass
 import multiprocessing as mp
 import threading
@@ -6,6 +5,7 @@ import time
 from typing import Callable, Dict, Optional, Tuple
 
 from pymavlink import mavutil
+import serial
 
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
@@ -14,6 +14,7 @@ from GDCOpticalSensors.core.logger import get_logger
 @dataclass
 class MavlinkEntryDescriptor:
     process: mp.Process
+    start_event: mp.Event
     stop_event: mp.Event
     mailbox: MailBox
 
@@ -93,13 +94,18 @@ class MavLinkEntry:
         self._mailbox: MailBox = None
 
     def open(self, timeout: float = 2.0):
-        self._conn = mavutil.mavlink_connection(
-            self._con_str,
-            self._baudrate,
-            source_system=1,
-            source_component=191,
-            autoreconnect=True,
-        )
+
+        try:
+            self._conn = mavutil.mavlink_connection(
+                self._con_str,
+                self._baudrate,
+                source_system=1,
+                source_component=191,
+                autoreconnect=True,
+            )
+        except serial.serialutil.SerialException:
+            raise IOError("Can't open serial device")
+
         self.logger.info(
             "Connection opened: {0}".format(self._con_str),
         )
@@ -159,7 +165,10 @@ class MavLinkEntry:
             if stats_period_s is not None and it % it_period_it == 0:
                 end_time = time.perf_counter()
                 self.logger.info(
-                    f"{name} freq, hz: {it_period_it / (end_time - start_time)}",
+                    f"{0} freq, hz: {1}".format(
+                        name,
+                        it_period_it / (end_time - start_time),
+                    ),
                 )
                 start_time = end_time
 
@@ -198,14 +207,27 @@ class MavLinkEntry:
 
     @staticmethod
     def _process_loop(
-        cls, config: dict, mailbox: MailBox, stop_event: mp.Event
+        cls,
+        config: dict,
+        mailbox: MailBox,
+        stop_event: mp.Event,
+        start_event: mp.Event,
     ):
+        logger = get_logger("MavLinkEntry.process")
         entry = cls(**config)
-        entry.open()
+        try:
+            entry.open()
+        except (ConnectionError, IOError) as e:
+            logger.error(f"Error opening connection: {e}")
+            return
+
         entry.start(mailbox, stop_event)
+        start_event.set()
 
         while not stop_event.is_set():
             time.sleep(0.5)
+
+        start_event.clear()
 
         entry.close()
 
@@ -221,11 +243,12 @@ class MavLinkEntry:
     @classmethod
     def start_process(cls, config: dict):
         stop_event = mp.Event()
+        start_event = mp.Event()
         mailbox = MailBox(name=config["name"], maxsize=4)
 
         process = mp.Process(
             target=cls._process_loop,
-            args=(cls, config, mailbox, stop_event),
+            args=(cls, config, mailbox, stop_event, start_event),
             name="{0}-loop".format(config["name"]),
             daemon=True,
         )
@@ -233,6 +256,7 @@ class MavLinkEntry:
 
         return MavlinkEntryDescriptor(
             process=process,
+            start_event=start_event,
             stop_event=stop_event,
             mailbox=mailbox,
         )
