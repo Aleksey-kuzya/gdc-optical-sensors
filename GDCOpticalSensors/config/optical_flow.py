@@ -8,7 +8,10 @@ from typing import Tuple, Type
 
 from pydantic import BaseModel, Field
 
-from GDCOpticalSensors.config.manager import ConfigManager
+from GDCOpticalSensors.config.manager import (
+    AsyncConfigManager,
+    SyncConfigManager,
+)
 
 
 class VideoConfig(BaseModel):
@@ -46,8 +49,17 @@ class Config(BaseModel):
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
 
 
-class OpticalFlowConfigManager(ConfigManager):
-    """Optical flow configuration manager."""
+class OpticalFlowConfigManager(AsyncConfigManager):
+    """Optical flow configuration manager (async)."""
+
+    @classmethod
+    def get_config_type(cls) -> Type[BaseModel]:
+        """Get config type."""
+        return Config
+
+
+class OpticalFlowSyncConfigManager(SyncConfigManager):
+    """Optical flow configuration manager (sync)."""
 
     @classmethod
     def get_config_type(cls) -> Type[BaseModel]:

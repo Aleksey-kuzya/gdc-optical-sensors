@@ -29,7 +29,13 @@ lint = [
     "wemake-python-styleguide==0.18.0",
     "black==24.2.0",
 ]
-dev = ["GDCOpticalSensors[lint]", "nox"]
+dev = [
+    "GDCOpticalSensors[lint]",
+    "nox",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+]
 
 [tool.setuptools.packages.find]
 include = ["GDCOpticalSensors*"]
@@ -49,3 +55,11 @@ include_trailing_comma = true
 multi_line_output = 3
 lines_after_imports = 2
 line_length = 79
+
+[tool.flake8]
+max-line-length = 79
+extend-ignore = ["E203", "W503"]
+
+[tool.pyproject-flake8]
+max-line-length = 79
+extend-ignore = ["E203", "W503"]
