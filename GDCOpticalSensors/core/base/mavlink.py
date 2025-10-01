@@ -180,7 +180,18 @@ class MavLinkEntry:
             match = self._conn.recv_match(blocking=True, timeout=0.5)
             if match:
                 if match.id in self._mav_reader_callback:
-                    self._mav_reader_callback[match.id].callback(match)
+                    try:
+                        self._mav_reader_callback[match.id].callback(match)
+                    except Exception as e:
+                        self.logger.fatal(
+                            "Error in mav reader callback {0}: {1}".format(
+                                match.id,
+                                e,
+                            ),
+                        )
+                        break
+
+        self._stop_event.set()
 
     def _callback_loop(self):
         for name, descr in self._callback.items():
@@ -197,9 +208,22 @@ class MavLinkEntry:
         while not self._stop_event.is_set():
             for _, descr in self._callback.items():
                 if tic % descr.period_tics == 0 and tic > 0:
-                    descr.callback()
+                    try:
+                        descr.callback()
+                    except Exception as e:
+                        self.logger.fatal(
+                            "Error in callback {0}: {1}".format(
+                                name,
+                                e,
+                            ),
+                        )
+                        self._stop_event.set()
+                        break
+
             tic += 1
             time.sleep(next(sleeper))
+
+        self._stop_event.set()
 
     @classmethod
     def process_loop(

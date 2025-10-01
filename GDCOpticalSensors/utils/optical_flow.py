@@ -160,7 +160,10 @@ class Sib5xOpticalFlowLauncher:
             should_run &= process_of_upixel.is_started()
             await asyncio.sleep(1)
         else:
-            logger.warning("OpticalFlow sensor service stopping...")
+            logger.fatal(
+                "OpticalFlow sensor service stopping... "
+                "Reason: internal error",
+            )
 
         # Stop optical flow camera process
         process_of_cam.stop()
