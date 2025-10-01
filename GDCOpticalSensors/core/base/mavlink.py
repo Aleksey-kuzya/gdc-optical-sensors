@@ -1,3 +1,4 @@
+from abc import abstractmethod
 from dataclasses import dataclass
 import multiprocessing as mp
 import threading
@@ -9,14 +10,6 @@ import serial
 
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
-
-
-@dataclass
-class MavlinkEntryDescriptor:
-    process: mp.Process
-    start_event: mp.Event
-    stop_event: mp.Event
-    mailbox: MailBox
 
 
 class MavLinkEntry:
@@ -73,9 +66,7 @@ class MavLinkEntry:
         ] = {}
         self._callback: Dict[str, MavLinkEntry.CallbackDescription] = {}
 
-        # Stop event for threads
         self._stop_event: mp.Event = None
-
         # Threads for reader and writer
         self._reader_thread = threading.Thread(
             target=self._mav_reader_loop,
@@ -92,6 +83,11 @@ class MavLinkEntry:
         self._callback_freq_hz = callback_freq_hz
 
         self._mailbox: MailBox = None
+
+    @classmethod
+    @abstractmethod
+    def get_config(cls):
+        raise NotImplementedError("Not implemented")
 
     def open(self, timeout: float = 2.0):
 
@@ -205,23 +201,25 @@ class MavLinkEntry:
             tic += 1
             time.sleep(next(sleeper))
 
-    @staticmethod
-    def _process_loop(
+    @classmethod
+    def process_loop(
         cls,
-        config: dict,
-        mailbox: MailBox,
-        stop_event: mp.Event,
         start_event: mp.Event,
+        stop_event: mp.Event,
+        mailbox: MailBox,
     ):
         logger = get_logger("MavLinkEntry.process")
-        entry = cls(**config)
+
+        config = cls.get_config()
+        logger.info(f"Starting MavLinkEntry process with config: {config}")
+        entry = cls(**dict(config))
         try:
             entry.open()
         except (ConnectionError, IOError) as e:
             logger.error(f"Error opening connection: {e}")
             return
 
-        entry.start(mailbox, stop_event)
+        entry._start_entry(mailbox, stop_event)
         start_event.set()
 
         while not stop_event.is_set():
@@ -231,7 +229,7 @@ class MavLinkEntry:
 
         entry.close()
 
-    def start(self, mailbox: MailBox, stop_event: mp.Event):
+    def _start_entry(self, mailbox: MailBox, stop_event: mp.Event):
         self._mailbox = mailbox
         self._stop_event = stop_event
 
@@ -240,29 +238,7 @@ class MavLinkEntry:
         if len(self._callback) > 0:
             self._callback_thread.start()
 
-    @classmethod
-    def start_process(cls, config: dict):
-        stop_event = mp.Event()
-        start_event = mp.Event()
-        mailbox = MailBox(name=config["name"], maxsize=4)
-
-        process = mp.Process(
-            target=cls._process_loop,
-            args=(cls, config, mailbox, stop_event, start_event),
-            name="{0}-loop".format(config["name"]),
-            daemon=True,
-        )
-        process.start()
-
-        return MavlinkEntryDescriptor(
-            process=process,
-            start_event=start_event,
-            stop_event=stop_event,
-            mailbox=mailbox,
-        )
-
     def close(self):
-        self._stop_event.set()
         if len(self._mav_reader_callback) > 0:
             self._reader_thread.join(timeout=2)
         if len(self._callback) > 0:
@@ -344,7 +320,3 @@ class MavLinkEntry:
         self.logger.info(
             "Callback {0} with rate {1} Hz added".format(name, rate_hz),
         )
-
-    # @classmethod
-    # def get_mailbox(cls) -> MailBox:
-    # return self._mailbox

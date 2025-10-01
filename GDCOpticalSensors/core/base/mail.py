@@ -3,8 +3,9 @@ import multiprocessing as mp
 import queue
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List
 
+from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.core.logger import get_logger
 
 
@@ -24,115 +25,101 @@ class MailBox:
         self._output_queue = mp.Queue(maxsize=maxsize)
         self._timeout = timeout
 
-    def put_input_wait(self, data: Any, type: str):
-        """Put data to input queue. Blocking.
+    def put_input_wait(self, msg: Message) -> None:
+        """Put message to input queue. Blocking.
 
         Args:
-            data: Data to put.
-            type: Type of the data.
+            msg: Message to put.
         """
         try:
-            self._input_queue.put(
-                (data, type), block=True, timeout=self._timeout
-            )
+            self._input_queue.put(msg, block=True, timeout=self._timeout)
         except queue.Full:
             self._input_queue.get()
-            self._input_queue.put(
-                (data, type), block=True, timeout=self._timeout
-            )
+            self._input_queue.put(msg, block=True, timeout=self._timeout)
 
-    def put_input(self, data: Any, type: str):
-        """Put data to input queue. Non-blocking.
+    def put_input(self, msg: Message) -> None:
+        """Put message to input queue. Non-blocking.
 
         Args:
-            data: Data to put.
-            type: Type of the data.
+            msg: Message to put.
         """
         try:
-            self._input_queue.put((data, type), block=False)
+            self._input_queue.put(msg, block=False)
         except queue.Full:
             self._input_queue.get()
-            self._input_queue.put((data, type), block=False)
+            self._input_queue.put(msg, block=False)
 
-    def get_input_wait(self) -> Tuple[Any, str]:
-        """Get data from input queue. Blocking.
+    def get_input_wait(self) -> Message:
+        """Get message from input queue. Blocking.
 
         Returns:
-            Tuple[Any, str]: Data and type.
+            Message: Message.
         """
         try:
-            data, type = self._input_queue.get(
-                block=True, timeout=self._timeout
-            )
+            msg = self._input_queue.get(block=True, timeout=self._timeout)
         except queue.Empty:
             self.logger.debug(
                 "Input queue of the {0} is empty".format(self.name),
             )
-            return None, None
-        return data, type
+            return None
+        return msg
 
-    def get_input(self) -> Tuple[Any, str]:
-        """Get data from input queue. Non-blocking.
+    def get_input(self) -> Message:
+        """Get message from input queue. Non-blocking.
 
         Returns:
-            Tuple[Any, str]: Data and type.
+            Message: Message.
         """
         try:
             return self._input_queue.get(block=False)
         except queue.Empty:
-            return None, None
+            return None
 
-    def put_output_wait(self, data: Any, type: str):
-        """Put data to output queue. Blocking.
-
-        Args:
-            data: Data to put.
-            type: Type of the data.
-        """
-        try:
-            self._output_queue.put(
-                (data, type), block=True, timeout=self._timeout
-            )
-        except queue.Full:
-            self._output_queue.get()
-            self._output_queue.put(
-                (data, type), block=True, timeout=self._timeout
-            )
-
-    def put_output(self, data: Any, type: str):
-        """Put data to output queue. Non-blocking.
+    def put_output_wait(self, msg: Message) -> None:
+        """Put message to output queue. Blocking.
 
         Args:
-            data: Data to put.
-            type: Type of the data.
+            msg: Message to put.
         """
         try:
-            self._output_queue.put((data, type), block=False)
+            self._output_queue.put(msg, block=True, timeout=self._timeout)
         except queue.Full:
             self._output_queue.get()
-            self._output_queue.put((data, type), block=False)
+            self._output_queue.put(msg, block=True, timeout=self._timeout)
 
-    def get_output_wait(self) -> Tuple[Any, str]:
-        """Get data from output queue. Blocking.
+    def put_output(self, msg: Message) -> None:
+        """Put message to output queue. Non-blocking.
+
+        Args:
+            msg: Message to put.
+        """
+        try:
+            self._output_queue.put(msg, block=False)
+        except queue.Full:
+            self._output_queue.get()
+            self._output_queue.put(msg, block=False)
+
+    def get_output_wait(self) -> Message:
+        """Get message from output queue. Blocking.
 
         Returns:
-            Tuple[Any, str]: Data and type.
+            Message: Message.
         """
         try:
             return self._output_queue.get(block=True, timeout=self._timeout)
         except queue.Empty:
-            return None, None
+            return None
 
-    def get_output(self) -> Tuple[Any, str]:
-        """Get data from output queue. Non-blocking.
+    def get_output(self) -> Message:
+        """Get message from output queue. Non-blocking.
 
         Returns:
-            Tuple[Any, str]: Data and type.
+            Message: Data and type.
         """
         try:
             return self._output_queue.get(block=False)
         except queue.Empty:
-            return None, None
+            return None
 
 
 class MailServiceBase(ABC):
@@ -162,7 +149,10 @@ class MailServiceBase(ABC):
             if stats_period_s is not None and it % it_period_it == 0:
                 end_time = time.perf_counter()
                 self.logger.info(
-                    f"{name} freq, hz: {it_period_it / (end_time - start_time)}",
+                    "{0} freq, hz: {1}".format(
+                        name,
+                        it_period_it / (end_time - start_time),
+                    ),
                 )
                 start_time = end_time
 
@@ -180,41 +170,41 @@ class MailServiceBase(ABC):
             stats_period_s=10.0,
         )
 
-        def put_data(mb: MailBox, data: Any, type: str):
+        def put_data(mb: MailBox, msg: Message):
             for _ in range(self._put_max_retry):
                 try:
-                    mb.put_input_wait(data, type)
+                    mb.put_input_wait(msg)
                     break
-                except TimeoutError as e:
+                except TimeoutError:
                     continue
             else:
                 self.logger.error(
-                    f"Error putting data to mailbox",
+                    "Error putting data to mailbox",
                 )
 
         while not self._stop_event.is_set():
-            mail_cache: Dict[str, List[Any]] = {}
+            mail_cache: Dict[str, List[Message]] = {}
 
             # Get all data from mailboxes
             for mb in self._mailboxes:
                 try:
-                    data, type = mb.get_output()
+                    msg = mb.get_output()
                 except queue.Empty:
                     # Queue is empty, continue to next mailbox
                     continue
-                if data is None or type is None:
+                if msg is None:
                     continue
-
+                type = msg.get_type()
                 if type not in mail_cache:
                     mail_cache[type] = []
-                mail_cache[type].append(data)
+                mail_cache[type].append(msg)
 
             # Put data to mailboxes
             for type in mail_cache:
                 for mb in self._mailboxes:
                     if type in self._mailboxes[mb]:
-                        for data in mail_cache[type]:
-                            put_data(mb, data, type)
+                        for msg in mail_cache[type]:
+                            put_data(mb, msg)
 
             sleep_time = next(sleeper)
             time.sleep(sleep_time)

@@ -6,24 +6,30 @@ import asyncio
 import multiprocessing as mp
 import sys
 import time
-from typing import Optional
 
 import cv2
 
-from GDCOpticalSensors.config.optical_flow import OpticalFlowConfigManager
-from GDCOpticalSensors.core.base.mail import MailServiceThread
+from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
+from GDCOpticalSensors.core.base.mail import MailBox, MailServiceThread
+from GDCOpticalSensors.core.base.message import Message
+from GDCOpticalSensors.core.base.process import Process
 from GDCOpticalSensors.core.logger import get_logger
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
 from GDCOpticalSensors.platforms.mav.flight_controller import (
     MavLinkFlightController,
 )
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
+from GDCOpticalSensors.platforms.types.data import OpticalFlowData
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
 
-def optical_flow_loop(stop_event: mp.Event, mailbox):
+def optical_flow_loop(
+    start_event: mp.Event,
+    stop_event: mp.Event,
+    mailbox: MailBox,
+):
     logger = get_logger("OpticalFlowLoop")
-    config = asyncio.run(OpticalFlowConfigManager.load())
+    config = OpticalFlowSyncConfigManager.load()
 
     # Open video
     video = CvGstVideo(**dict(config.video))
@@ -36,10 +42,12 @@ def optical_flow_loop(stop_event: mp.Event, mailbox):
     # Open optical flow
     of = OpticalFlow()
 
+    start_event.set()
+
     logger.info("Optical Flow Loop started")
 
     it = 0
-    it_period = 100
+    debug_period_s = 2
     start_time = time.perf_counter()
 
     while not stop_event.is_set():
@@ -54,60 +62,40 @@ def optical_flow_loop(stop_event: mp.Event, mailbox):
         roll_vector = of.get_roll_vector() * fps / (width / 2)
         pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
-        data = (
-            "{0};{1};{2}".format(
-                optical_flow_received_timestamp,
-                roll_vector,
-                pitch_vector,
-            ),
+        data = OpticalFlowData(
+            time_usec=0,
+            sensor_id=0,
+            flow_x=roll_vector,
+            flow_y=pitch_vector,
+            flow_comp_m_x=0,
+            flow_comp_m_y=0,
+            ground_distance=0,
+            quality=245,
         )
-        mailbox.put_output(data, "optical_flow")
+        msg = Message(
+            "optical_flow_camera", data, optical_flow_received_timestamp
+        )
+        mailbox.put_output(msg)
+
         it += 1
-        if it % it_period == 0:
-            end_time = time.perf_counter()
+        end_time = time.perf_counter()
+        if end_time - start_time > debug_period_s:
             logger.info(
-                f"Roll vector: {roll_vector}, Pitch vector: {pitch_vector}",
+                "FPS: {0:4.1f}; "
+                "Roll vector: {1:+4.3f}; "
+                "Pitch vector: {2:+4.3f}".format(
+                    it / (end_time - start_time),
+                    roll_vector,
+                    pitch_vector,
+                ),
             )
-            logger.info(f"FPS: {it_period / (end_time - start_time)}")
             start_time = end_time
+            it = 0
 
         if stop_event.is_set():
+            start_event.clear()
             logger.info("Optical Flow Loop stopped")
             break
-
-
-class OpticalFlowProcess:
-    """Optical Flow Loop."""
-
-    def __init__(self):
-        """
-        Initialize Optical Flow Loop.
-
-        Args:
-            video (VideoInterface): Video interface.
-        """
-
-        self.logger = get_logger("OpticalFlowProcess")
-
-        self._stop_event: mp.Event = mp.Event()
-        self._proc: Optional[mp.Process] = None
-
-    def start(self, mailbox):
-        self._proc = mp.Process(
-            target=optical_flow_loop,
-            args=(self._stop_event, mailbox),
-            name="of-loop-process",
-            daemon=True,
-        )
-        self._proc.start()
-        self.logger.info("Process started")
-
-    def close(self, timeout: float = 3.0):
-        self._stop_event.set()
-        if self._proc and self._proc.is_alive():
-            self._proc.join(timeout=timeout)
-            if self._proc.is_alive():
-                self._proc.kill()
 
 
 class Sib5xOpticalFlowLauncher:
@@ -115,49 +103,81 @@ class Sib5xOpticalFlowLauncher:
 
     @classmethod
     async def main(cls):
-        config = await OpticalFlowConfigManager.load()
+        config = OpticalFlowSyncConfigManager.load()
         logger = get_logger("Launcher")
+        logger.info("Optical Flow service starting...")
 
         # Create workers for optical flow
-        descr_fc = MavLinkFlightController.start_process(dict(config.fc))
-        if not descr_fc.start_event.wait(timeout=3.0):
+        # Start Flight controller process
+        process_fc = Process(
+            MavLinkFlightController.process_loop,
+            "fc-process",
+            config.fc,
+        )
+        process_fc.start()
+        if not process_fc.wait_is_started():
             logger.fatal("Flight controller process not started")
             return 3
 
-        descr_of = MavLinkOpticalFlow.start_process(dict(config.of))
-        if not descr_of.start_event.wait(timeout=3.0):
-            logger.fatal("Mavlink optical flow process not started")
+        # Start UPixel optical flow process
+        process_of_upixel = Process(
+            MavLinkOpticalFlow.process_loop,
+            "of-upixel-process",
+        )
+        process_of_upixel.start()
+        if not process_of_upixel.wait_is_started():
+            logger.fatal("IPixel optical flow process not started")
             return 3
-        of_process = OpticalFlowProcess()
+
+        # Start camera optical flow process
+        process_of_cam = Process(
+            optical_flow_loop,
+            "of-camera-process",
+        )
+        process_of_cam.start()
+        if not process_of_cam.wait_is_started():
+            logger.fatal("Optical flow camera process not started")
+            return 3
 
         # Create mail service thread, it will be user for IPC
         mail = MailServiceThread()
 
-        # Configure mail service
-        mail.register_mailbox(descr_fc.mailbox)
-        mail.register_mailbox(descr_of.mailbox)
-        mail.subscribe(descr_fc.mailbox, "rangefinder")
-        mail.subscribe(descr_fc.mailbox, "optical_flow")
+        # Configure and start mail service
+        mail.register_mailbox(process_fc.get_mailbox())
+        mail.register_mailbox(process_of_cam.get_mailbox())
+        mail.register_mailbox(process_of_upixel.get_mailbox())
+
+        mail.subscribe(process_fc.get_mailbox(), "rangefinder")
+        mail.subscribe(process_fc.get_mailbox(), "optical_flow_camera")
         mail.start()
 
-        time.sleep(1)
+        logger.info("Optical Flow service started")
 
-        logger.info("Starting optical flow service")
-        of_process.start(descr_of.mailbox)
-        logger.info("Starting optical flow service - success")
-
-        while True:
+        should_run = True
+        while should_run:
+            should_run &= process_of_cam.is_started()
+            should_run &= process_fc.is_started()
+            should_run &= process_of_upixel.is_started()
             await asyncio.sleep(1)
+        else:
+            logger.warning("OpticalFlow sensor service stopping...")
 
-        of_process.close()
+        # Stop optical flow camera process
+        process_of_cam.stop()
+        if process_of_cam.is_alive():
+            process_of_cam.join()
 
-        await asyncio.sleep(11)
+        # Stop UPixel optical flow process
+        process_of_upixel.stop()
+        if process_of_upixel.is_alive():
+            process_of_upixel.join()
 
-        descr_fc.stop_event.set()
-        descr_of.stop_event.set()
+        # Stop flight controller process
+        process_fc.stop()
+        if process_fc.is_alive():
+            process_fc.join()
 
-        await asyncio.sleep(1)
-        logger.info("Optical Flow service closed")
+        logger.info("OpticalFlow sensor service stopped")
 
         return 0
 
