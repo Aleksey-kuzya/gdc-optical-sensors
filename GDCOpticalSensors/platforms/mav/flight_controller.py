@@ -1,4 +1,5 @@
-from typing import Dict, Tuple
+import time
+from typing import Any, Dict
 
 from pymavlink import mavutil
 
@@ -17,13 +18,9 @@ class MavLinkFlightController(MavLinkEntry):
         **kwargs,
     ):
         super().__init__(*args, **kwargs, heartbeat_wait=True)
-
-        self._gyro: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-        self._optical_flow: Tuple[float, float] = (0.0, 0.0)
-
-        self._prev_time_s: Dict[str, float] = []
-
-        self._perf_period_s = 2
+        self._fc_online_last_time_s: float = None
+        self._fc_online: bool = True
+        self._heartbeat_timeout_s: float = 5.0
 
     def open(self):
         """Open the connection to the flight controller."""
@@ -35,17 +32,29 @@ class MavLinkFlightController(MavLinkEntry):
             1,
             self._send_heartbeat_callback,
         )
+        self.add_mav_reader_callback(
+            mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT,
+            10,
+            self._handler_heartbeat_callback,
+        )
         self.add_callback(
             "mailbox",
             200,
             self._mailbox_callback,
         )
+        self.add_callback(
+            "check_fc_online",
+            1,
+            self._check_fc_online,
+        )
 
     @classmethod
-    def get_config(cls):
+    def get_config(cls) -> Dict[str, Any]:
+        """Get configuration for flight controller."""
         return OpticalFlowSyncConfigManager.load().fc
 
     def _send_heartbeat_callback(self):
+        """Send heartbeat to flight controller."""
         self._conn.mav.heartbeat_send(
             mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
             mavutil.mavlink.MAV_AUTOPILOT_INVALID,
@@ -54,7 +63,27 @@ class MavLinkFlightController(MavLinkEntry):
             mavutil.mavlink.MAV_STATE_ACTIVE,
         )
 
+    def _check_fc_online(self):
+        """Check if flight controller is online."""
+        is_online = self._fc_online_last_time_s is not None
+        if is_online:
+            dt = time.time() - self._fc_online_last_time_s
+            is_online = dt < self._heartbeat_timeout_s
+
+        if is_online != self._fc_online:
+            self._fc_online = is_online
+            status = "online" if is_online else "offline"
+            self.logger.warning("Flight controller is {0}".format(status))
+
+    def _handler_heartbeat_callback(self, msg):
+        """Handler heartbeat message from flight controller."""
+        valid_id = mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT
+        if hasattr(msg, "id") and msg.id == valid_id:
+            self._fc_online_last_time_s = time.time()
+            return
+
     def _mailbox_callback(self):
+        """Handle mailbox message from flight controller."""
         msg = self._mailbox.get_input_wait()
         if msg is None:
             return
