@@ -5,3 +5,9 @@
 dist
 *.egg-info
 __pycache__
+
+# Coverage
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/

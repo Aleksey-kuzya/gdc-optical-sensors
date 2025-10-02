@@ -28,8 +28,6 @@ class MavLinkFCConfig(BaseModel):
 
     name: str = "zhuk"
     url: str = "udpin:0.0.0.0:14551"
-    tx_queue_size: int = 4
-    rx_queue_size: int = 4
 
 
 class MavLinkOFConfig(BaseModel):
@@ -37,8 +35,7 @@ class MavLinkOFConfig(BaseModel):
 
     name: str = "of"
     # temporary disable and set random path to serial
-    device: Tuple[str, int] = ("/dev/ttyS69", 115200)
-    tx_queue_size: int = 4
+    device: Tuple[str, int] = ("/dev/ttyS9", 115200)
 
 
 class Config(BaseModel):

@@ -1,22 +1,29 @@
+"""
+MavLinkFlightController - MAVLink implementation for flight controller.
+"""
 import time
 from typing import Any, Dict
 
 from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
-from GDCOpticalSensors.core.base.mavlink import MavLinkEntry
+from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
+from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 
 
-class MavLinkFlightController(MavLinkEntry):
+class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
     """MavLink flight controller."""
 
     def __init__(
         self,
-        tx_queue_size: int = 4,
-        rx_queue_size: int = 4,
         *args,
         **kwargs,
     ):
+        """Initialize MavLinkFlightController.
+        Args:
+            *args: Additional arguments
+            **kwargs: Additional keyword arguments
+        """
         super().__init__(*args, **kwargs, heartbeat_wait=True)
         self._fc_online_last_time_s: float = None
         self._fc_online: bool = True

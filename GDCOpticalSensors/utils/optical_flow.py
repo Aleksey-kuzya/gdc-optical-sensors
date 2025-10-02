@@ -110,7 +110,7 @@ class Sib5xOpticalFlowLauncher:
         # Create workers for optical flow
         # Start Flight controller process
         process_fc = Process(
-            MavLinkFlightController.process_loop,
+            MavLinkFlightController._process_loop,
             "fc-process",
             config.fc,
         )
@@ -121,7 +121,7 @@ class Sib5xOpticalFlowLauncher:
 
         # Start UPixel optical flow process
         process_of_upixel = Process(
-            MavLinkOpticalFlow.process_loop,
+            MavLinkOpticalFlow._process_loop,
             "of-upixel-process",
         )
         process_of_upixel.start()

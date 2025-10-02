@@ -1,19 +1,19 @@
+"""
+MavLinkEntry - Abstract base class for MavLink implementations.
+"""
+
 from abc import abstractmethod
 from dataclasses import dataclass
 import multiprocessing as mp
-import threading
 import time
-from typing import Callable, Dict, Optional, Tuple
-
-from pymavlink import mavutil
-import serial
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
 
 
 class MavLinkEntry:
-    """MavLink Drone."""
+    """Abstract base class for MavLink implementations."""
 
     @dataclass
     class CallbackDescription:
@@ -24,93 +24,143 @@ class MavLinkEntry:
     def __init__(
         self,
         name: str,
-        url: Optional[str] = None,
-        device: Optional[Tuple[str, int]] = None,
-        mav_reader_freq_hz: int = 100,
-        callback_freq_hz: int = 300,
         heartbeat_wait: bool = False,
+        mav_reader_freq_hz: float = 100,
+        callback_freq_hz: float = 300,
     ):
+        """Initialize base MavLink entry.
+
+        Args:
+            name: Name of the MavLink entry
+        """
         self.logger = get_logger("MavLinkEntry.{0}".format(name))
-
         self.name: str = name
-        self.heartbeat_wait: bool = heartbeat_wait
 
-        # Choose connection method: url or device
-        if url is None and device is None:
-            raise ValueError("Either url or device must be provided")
+        # Basic state
+        self._conn: Any = None
+        self._mailbox: MailBox = None
 
-        if url is not None and device is not None:
-            raise ValueError("Only one of url or device must be provided")
+        self._heartbeat_wait: bool = heartbeat_wait
+        self._mav_reader_freq_hz: float = mav_reader_freq_hz
+        self._callback_freq_hz: float = callback_freq_hz
 
-        if url is not None:
-            self._con_str: str = url
-            self._baudrate: int = 115200
-        else:
-            if len(device) < 1 or len(device) > 2:
-                raise ValueError(
-                    "Device must be a tuple of (device) or (device, baudrate)",
-                )
-
-            self._con_str: str = device[0]
-            if len(device) == 2:
-                self._baudrate: int = device[1]
-            else:
-                self._baudrate: int = 115200
-
-        self._conn = None
-
-        # Callbacks
+        # Callbacks - will be initialized by subclasses
         self._mav_reader_callback: Dict[
-            int,
-            MavLinkEntry.CallbackDescription,
+            int, MavLinkEntry.CallbackDescription
         ] = {}
         self._callback: Dict[str, MavLinkEntry.CallbackDescription] = {}
 
-        self._stop_event: mp.Event = None
-        # Threads for reader and writer
-        self._reader_thread = threading.Thread(
-            target=self._mav_reader_loop,
-            name=f"{name}-reader",
-            daemon=True,
+        # Threading objects - will be created by subclasses
+        self._stop_event: Any = None
+        self._reader_thread: Any = None
+        self._callback_thread: Any = None
+
+    def add_callback(
+        self,
+        name: str,
+        rate_hz: int,
+        callback: Optional[Callable],
+    ):
+        """Add callback.
+
+        Args:
+            name: Name of the callback
+            rate_hz: Rate in Hz
+            callback: Callback function
+
+        Raises:
+            RuntimeError: If connection is not opened
+        """
+        if not self.is_connected():
+            raise RuntimeError(
+                "Connection not established. Call open() first."
+            )
+
+        descr = MavLinkEntry.CallbackDescription(
+            callback=callback,
+            rate_hz=rate_hz,
         )
-        self._callback_thread = threading.Thread(
-            target=self._callback_loop,
-            name=f"{name}-writer",
-            daemon=True,
+        self._callback[name] = descr
+        self.logger.info(
+            "Callback {0} with rate {1} Hz added".format(name, rate_hz),
         )
 
-        self._mav_reader_freq_hz = mav_reader_freq_hz
-        self._callback_freq_hz = callback_freq_hz
+    def add_mav_reader_callback(
+        self,
+        message_id: int,
+        rate_hz: int,
+        callback: Optional[Callable],
+    ):
+        """Add MAV reader callback.
 
-        self._mailbox: MailBox = None
+        Args:
+            message_id: Message ID
+            rate_hz: Rate in Hz
+            callback: Callback function
 
-    @classmethod
-    @abstractmethod
-    def get_config(cls):
-        raise NotImplementedError("Not implemented")
+        Raises:
+            RuntimeError: If connection is not opened
+        """
+        if not self.is_connected():
+            raise RuntimeError(
+                "Connection not established. Call open() first."
+            )
+
+        # try to set message interval
+        self._request_mav_message_impl(
+            message_id,
+            rate_hz,
+        )
+
+        descr = MavLinkEntry.CallbackDescription(
+            callback=callback,
+            rate_hz=rate_hz,
+        )
+        self._mav_reader_callback[message_id] = descr
+        self.logger.info(
+            "Reader callback for message "
+            "with id {0} with rate {1} Hz added".format(message_id, rate_hz),
+        )
+
+    def is_connected(self) -> bool:
+        """Check if connection is established and active.
+
+        Returns:
+            True if connected, False otherwise
+        """
+        return self._is_connected()
+
+    def close(self):
+        """Close the connection to the drone."""
+        if self._conn is not None:
+            self._close_impl()
+            self._conn = None
 
     def open(self, timeout: float = 2.0):
+        """Open the connection to the drone.
 
+        Args:
+            timeout: Timeout in seconds to wait for initial heartbeat
+
+        Raises:
+            ConnectionError: If connection cannot be established or heartbeat
+            is not received
+        """
         try:
-            self._conn = mavutil.mavlink_connection(
-                self._con_str,
-                self._baudrate,
-                source_system=1,
-                source_component=191,
-                autoreconnect=True,
+            self._conn = self._create_connection_impl(
+                self._con_str, self._baudrate
             )
-        except serial.serialutil.SerialException:
-            raise IOError("Can't open serial device")
-
+        except Exception as e:
+            raise ConnectionError(f"Error creating connection: {e}")
         self.logger.info(
             "Connection opened: {0}".format(self._con_str),
         )
 
         # Wait for initial heartbeat with very short timeout
-        if not self.heartbeat_wait:
+        if not self._heartbeat_wait:
             return
 
-        if self._wait_heartbeat(timeout):
+        if self._wait_heartbeat_impl(timeout):
             self.logger.info(
                 "Initial heartbeat received, connection established"
             )
@@ -119,35 +169,19 @@ class MavLinkEntry:
                 "No initial heartbeat received, but connection opened"
             )
 
-    def _wait_heartbeat(self, timeout: float = 2.0):
-        """Wait for heartbeat from the drone.
-
-        Args:
-            timeout: Timeout in seconds to wait for heartbeat
-
-        Returns:
-            bool: True if heartbeat received, False if timeout
-
-        Raises:
-            RuntimeError: If connection is not established
-        """
-        if self._conn is None:
-            raise RuntimeError(
-                "Connection not established. Call open() first."
-            )
-
-        self.logger.info(f"Waiting for heartbeat with timeout {timeout}s...")
-        ret = self._conn.wait_heartbeat(timeout=timeout)
-
-        if ret:
-            return True
-        else:
-            self.logger.warning(f"Heartbeat timeout after {timeout}s")
-            return False
-
     def _sleeper_freq_hz(
         self, name: str, freq_hz: float, stats_period_s: float = None
     ):
+        """Sleeper for frequency control.
+
+        Args:
+            name: Name of the sleeper
+            freq_hz: Frequency in Hz
+            stats_period_s: Period in seconds for statistics
+
+        Returns:
+            Generator for sleep times
+        """
         it = 0
         if stats_period_s is not None:
             it_period_it = int(stats_period_s * freq_hz)
@@ -175,25 +209,8 @@ class MavLinkEntry:
 
             yield sleep_time
 
-    def _mav_reader_loop(self):
-        while not self._stop_event.is_set():
-            match = self._conn.recv_match(blocking=True, timeout=0.5)
-            if match:
-                if match.id in self._mav_reader_callback:
-                    try:
-                        self._mav_reader_callback[match.id].callback(match)
-                    except Exception as e:
-                        self.logger.fatal(
-                            "Error in mav reader callback {0}: {1}".format(
-                                match.id,
-                                e,
-                            ),
-                        )
-                        break
-
-        self._stop_event.set()
-
     def _callback_loop(self):
+        """Callback loop."""
         for name, descr in self._callback.items():
             tics_callback = int(self._callback_freq_hz / descr.rate_hz)
             self._callback[name].period_tics = tics_callback
@@ -226,16 +243,28 @@ class MavLinkEntry:
         self._stop_event.set()
 
     @classmethod
-    def process_loop(
+    def _process_loop(
         cls,
         start_event: mp.Event,
         stop_event: mp.Event,
         mailbox: MailBox,
     ):
-        logger = get_logger("MavLinkEntry.process")
+        """Process loop.
+
+        Args:
+            start_event: Start event
+            stop_event: Stop event
+            mailbox: Mailbox
+
+        Raises:
+            ConnectionError: If connection cannot be established
+        """
+        from GDCOpticalSensors.core.logger import get_logger
+
+        logger = get_logger("PyMavLinkEntry.process")
 
         config = cls.get_config()
-        logger.info(f"Starting MavLinkEntry process with config: {config}")
+        logger.info(f"Starting PyMavLinkEntry process with config: {config}")
         entry = cls(**dict(config))
         try:
             entry.open()
@@ -243,7 +272,7 @@ class MavLinkEntry:
             logger.error(f"Error opening connection: {e}")
             return
 
-        entry._start_entry(mailbox, stop_event)
+        entry._start_entry_impl(mailbox, stop_event)
         start_event.set()
 
         while not stop_event.is_set():
@@ -253,94 +282,168 @@ class MavLinkEntry:
 
         entry.close()
 
-    def _start_entry(self, mailbox: MailBox, stop_event: mp.Event):
-        self._mailbox = mailbox
-        self._stop_event = stop_event
+    def _mav_reader_loop(self):
+        """MAVLink reader loop.
 
-        if len(self._mav_reader_callback) > 0:
-            self._reader_thread.start()
-        if len(self._callback) > 0:
-            self._callback_thread.start()
+        Raises:
+            RuntimeError: If connection is not opened
+            Exception: If error in mav reader callback
+        """
+        while not self._stop_event.is_set():
+            match, id = self._receive_mav_message_impl(
+                blocking=True, timeout=0.5
+            )
+            if match and id is not None:
+                if id in self._mav_reader_callback:
+                    try:
+                        self._mav_reader_callback[id].callback(match)
+                    except Exception as e:
+                        self.logger.fatal(
+                            "Error in mav reader callback {0}: {1}".format(
+                                id,
+                                e,
+                            ),
+                        )
+                        break
 
-    def close(self):
-        if len(self._mav_reader_callback) > 0:
-            self._reader_thread.join(timeout=2)
-        if len(self._callback) > 0:
-            self._callback_thread.join(timeout=2)
+        self._stop_event.set()
 
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+    @abstractmethod
+    def _create_connection_impl(self, con_str: str, baudrate: int, **kwargs):
+        """Create MAVLink connection.
 
-    def is_connected(self) -> bool:
+        Args:
+            con_str: Connection string (URL or device)
+            baudrate: Data transmission rate
+            **kwargs: Additional connection parameters
+
+        Returns:
+            MAVLink connection object
+        """
+        raise NotImplementedError(
+            "Subclasses must implement _create_connection_impl"
+        )
+
+    @abstractmethod
+    def _close_impl(self):
+        """Close the connection to the drone."""
+        raise NotImplementedError("Subclasses must implement _close_impl")
+
+    @classmethod
+    @abstractmethod
+    def get_config(cls):
+        raise NotImplementedError("Not implemented")
+
+    @abstractmethod
+    def _get_mavlink_constants(self):
+        """Get MAVLink constants.
+
+        Returns:
+            Object containing MAVLink constants
+        """
+        raise NotImplementedError(
+            "Subclasses must implement _get_mavlink_constants"
+        )
+
+    @abstractmethod
+    def _is_connected(self) -> bool:
         """Check if connection is established and active.
 
         Returns:
-            bool: True if connected, False otherwise
+            True if connected, False otherwise
         """
-        return (
-            self._conn is not None
-            and hasattr(self._conn, "mav")
-            and self._conn.mav is not None
+        raise NotImplementedError("Subclasses must implement is_connected")
+
+    @abstractmethod
+    def _start_entry_impl(self, mailbox: MailBox, stop_event: mp.Event):
+        """Start the entry.
+
+        Args:
+            mailbox: Mailbox
+            stop_event: Stop event
+        """
+        raise NotImplementedError("Subclasses must implement _start_entry")
+
+    def _receive_mav_message_impl(
+        self,
+        blocking: bool,
+        timeout: float,
+    ) -> Tuple[Any, int]:
+        """Receive MAV message.
+
+        Args:
+            blocking: Blocking mode
+            timeout: Timeout in seconds
+
+        Returns:
+            Tuple[Any, int]: Tuple containing the message and the message id
+        """
+        raise NotImplementedError(
+            "Subclasses must implement _receive_mav_message_impl",
         )
 
-    def add_mav_reader_callback(
-        self,
-        message_id: int,
-        rate_hz: int,
-        callback: Optional[Callable],
-    ):
-        if not self.is_connected():
-            raise RuntimeError(
-                "Connection not established. Call open() first."
+    @abstractmethod
+    def _request_mav_message_impl(
+        self, message_id: int, rate_hz: int
+    ) -> Tuple[Any, int]:
+        """Request MAV message.
+
+        Args:
+            message_id: Message ID
+            period_us: Period in microseconds
+        """
+        raise NotImplementedError(
+            "Subclasses must implement _request_mav_message_impl",
+        )
+
+    @abstractmethod
+    def _wait_heartbeat_impl(self, timeout: float = 2.0):
+        """Wait for heartbeat.
+
+        Returns:
+            True if heartbeat received, False if timeout
+        """
+        raise NotImplementedError("Subclasses must implement _wait_heartbeat")
+
+
+class ThreadingMavLinkEntry(MavLinkEntry):
+    """Base class that implements threading and synchronization primitives."""
+
+    def _start_entry_impl(self, mailbox: MailBox, stop_event):
+        """Start the entry.
+
+        Args:
+            mailbox: Mailbox
+            stop_event: Stop event
+        """
+        import threading
+
+        self._mailbox = mailbox
+        self._stop_event = stop_event
+
+        # Create threads if needed
+        if len(self._mav_reader_callback) > 0 and self._reader_thread is None:
+            self._reader_thread = threading.Thread(
+                target=self._mav_reader_loop,
+                name=f"{self.name}-reader",
+                daemon=True,
+            )
+        if len(self._callback) > 0 and self._callback_thread is None:
+            self._callback_thread = threading.Thread(
+                target=self._callback_loop,
+                name=f"{self.name}-writer",
+                daemon=True,
             )
 
-        period_us = int((1 / rate_hz) * 1e6)
+        # Start threads
+        if self._reader_thread is not None:
+            self._reader_thread.start()
+        if self._callback_thread is not None:
+            self._callback_thread.start()
 
-        # try to set message interval
-        if not self._conn.mav.command_long_send(
-            self._conn.target_system,
-            self._conn.target_component,
-            mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
-            0,
-            message_id,
-            period_us,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ):
-            # fallback to data stream
-            self._conn.mav.request_data_stream_send(
-                self._conn.target_system,
-                self._conn.target_component,
-                mavutil.mavlink.MAV_DATA_STREAM_ALL,
-                rate_hz,
-                1,
-            )
-
-        descr = MavLinkEntry.CallbackDescription(
-            callback=callback,
-            rate_hz=rate_hz,
-        )
-        self._mav_reader_callback[message_id] = descr
-        self.logger.info(
-            "Reader callback for message "
-            "with id {0} with rate {1} Hz added".format(message_id, rate_hz),
-        )
-
-    def add_callback(
-        self,
-        name: str,
-        rate_hz: int,
-        callback: Optional[Callable],
-    ):
-        descr = MavLinkEntry.CallbackDescription(
-            callback=callback,
-            rate_hz=rate_hz,
-        )
-        self._callback[name] = descr
-        self.logger.info(
-            "Callback {0} with rate {1} Hz added".format(name, rate_hz),
-        )
+    def _close_impl(self):
+        """Close the connection to the drone."""
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2)
+        if self._callback_thread is not None:
+            self._callback_thread.join(timeout=2)

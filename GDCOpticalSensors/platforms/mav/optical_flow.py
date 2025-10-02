@@ -1,21 +1,29 @@
+"""
+MavLinkOpticalFlow - MAVLink implementation for optical flow sensor.
+"""
+
+from typing import Any, Dict
 from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
-from GDCOpticalSensors.core.base.mavlink import MavLinkEntry
+from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
 from GDCOpticalSensors.core.base.message import Message
+from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import OpticalFlowData
 
 
-class MavLinkOpticalFlow(MavLinkEntry):
-    def __init__(self, tx_queue_size: int = 4, *args, **kwargs):
+class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
+    """MavLinkOpticalFlow - MAVLink implementation for optical flow sensor."""
+
+    def __init__(self, *args, **kwargs):
+        """Initialize MavLinkOpticalFlow.
+
+        Args:
+            *args: Additional arguments
+            **kwargs: Additional keyword arguments
+        """
         super().__init__(*args, **kwargs, heartbeat_wait=False)
 
-        self._flow_x: float = 0.0
-        self._flow_y: float = 0.0
-        self._quality: int = 0
-        self._ground_distance: float = 0.0
-        self._flow_comp_m_x: float = 0.0
-        self._flow_comp_m_y: float = 0.0
 
     def open(self):
         super().open()
@@ -35,13 +43,18 @@ class MavLinkOpticalFlow(MavLinkEntry):
         )
 
     @classmethod
-    def get_config(cls):
+    def get_config(cls) -> Dict[str, Any]:
+        """Get configuration for optical flow sensor."""
         return OpticalFlowSyncConfigManager.load().of
 
     def _optical_flow_read_callback(
         self,
         message: mavutil.mavlink.MAVLink_message,
     ):
+        """Callback for optical flow message.
+        Args:
+            message: Message from optical flow sensor
+        """
         data = OpticalFlowData(
             time_usec=message.time_usec,
             sensor_id=message.sensor_id,
@@ -58,5 +71,9 @@ class MavLinkOpticalFlow(MavLinkEntry):
         self,
         message: mavutil.mavlink.MAVLink_message,
     ):
+        """Callback for rangefinder message.
+        Args:
+            message: Message from rangefinder sensor
+        """
         if message.msgname == "DISTANCE_SENSOR":
             self._mailbox.put_output(Message("rangefinder", message))
