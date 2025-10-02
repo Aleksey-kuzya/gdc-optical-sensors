@@ -28,8 +28,14 @@ def optical_flow_loop(
     stop_event: mp.Event,
     mailbox: MailBox,
 ):
+    """Optical flow loop.
+    Args:
+        start_event: Start event
+        stop_event: Stop event
+        mailbox: Mailbox
+    """
     logger = get_logger("OpticalFlowLoop")
-    config = OpticalFlowSyncConfigManager.load()
+    config = OpticalFlowSyncConfigManager.load().kernel
 
     # Open video
     video = CvGstVideo(**dict(config.video))
@@ -37,7 +43,7 @@ def optical_flow_loop(
 
     width = config.video.width
     height = config.video.height
-    fps = config.video.fps
+    fps = config.video.dst_fps
 
     # Open optical flow
     of = OpticalFlow()

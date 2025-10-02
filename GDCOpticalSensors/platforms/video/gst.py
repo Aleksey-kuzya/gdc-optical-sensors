@@ -1,4 +1,8 @@
-import subprocess
+"""
+CvGstVideo - GStreamer implementation for video capture.
+"""
+
+from typing import Tuple
 
 import cv2
 
@@ -6,19 +10,39 @@ from GDCOpticalSensors.core.base.video import VideoBase
 
 
 class CvGstVideo(VideoBase):
+    """CV GStreamer video.
+    Args:
+        device: Device of the video
+        width: Width of the video
+        height: Height of the video
+        src_fps: Source fps of the video
+        dst_fps: Destination fps of the video
+        color_format: Color format of the video
+    """
+
     def __init__(
         self,
         device: str,
         width: int,
         height: int,
-        fps: int,
+        src_fps: int,
+        dst_fps: int,
         color_format: str = "NV12",
     ):
-        """CV GStreamer video."""
+        """CV GStreamer video.
+        Args:
+            device: Device of the video
+            width: Width of the video
+            height: Height of the video
+            src_fps: Source fps of the video
+            dst_fps: Destination fps of the video
+            color_format: Color format of the video
+        """
         super().__init__()
         self._device = device
         self._original_shape = (height, width)
-        self._fps = fps
+        self._src_fps = src_fps
+        self._dst_fps = dst_fps
         self._color_format = color_format
 
         self._cap = None
@@ -29,7 +53,11 @@ class CvGstVideo(VideoBase):
         self._modifiers = []
 
     def add_scale(self, width: int, height: int):
-        """Apply scale to video."""
+        """Apply scale to video.
+        Args:
+            width: Width of the video
+            height: Height of the video
+        """
         self._modifiers.append(
             {
                 "scale": (height, width),
@@ -37,7 +65,13 @@ class CvGstVideo(VideoBase):
         )
 
     def add_crop(self, left: int, right: int, top: int, bottom: int):
-        """Apply crop to video."""
+        """Apply crop to video.
+        Args:
+            left: Left of the video
+            right: Right of the video
+            top: Top of the video
+            bottom: Bottom of the video
+        """
         self._modifiers.append(
             {
                 "crop": (left, right, top, bottom),
@@ -45,16 +79,31 @@ class CvGstVideo(VideoBase):
         )
 
     def _open_impl(self):
+        """Open video.
+        Raises:
+            RuntimeError: If failed to open video
+        """
         pipeline = (
-            f"v4l2src device={self._device} io-mode=2 ! "
-            f"image/jpeg,width={self._original_shape[1]},height={self._original_shape[0]},framerate={self._fps}/1 ! "
+            "v4l2src device={0} io-mode=2 ! "
+            "image/jpeg,width={1},height={2},framerate={3}/1 ! "
             "mppjpegdec ! "
-            "queue max-size-buffers=1 leaky=downstream ! "
+            "queue max-size-buffers=1 leaky=downstream ! ".format(
+                self._device,
+                self._original_shape[1],
+                self._original_shape[0],
+                self._src_fps,
+            )
         )
 
         for modifier in self._modifiers:
             if "scale" in modifier:
-                pipeline += f"videoscale ! video/x-raw,width={modifier['scale'][1]},height={modifier['scale'][0]} ! "
+                pipeline += (
+                    "videoscale ! "
+                    "video/x-raw,width={0},height={1} ! ".format(
+                        modifier["scale"][1],
+                        modifier["scale"][0],
+                    )
+                )
             if "crop" in modifier:
                 pipeline += (
                     f"videocrop top={modifier['crop'][2]} "
@@ -63,7 +112,11 @@ class CvGstVideo(VideoBase):
                     f"right={modifier['crop'][1]} ! "
                 )
         pipeline += "videoconvert ! "
-        pipeline += f"video/x-raw,format={self._color_format} ! "
+        pipeline += "videorate drop-only=true ! "
+        pipeline += "video/x-raw,format={0},framerate={1}/1 ! ".format(
+            self._color_format,
+            self._dst_fps,
+        )
         pipeline += "appsink drop=true max-buffers=1 sync=false"
         self._pipeline = pipeline
 
@@ -76,22 +129,39 @@ class CvGstVideo(VideoBase):
         self.logger.info("Video opened")
 
     def _close_impl(self):
+        """Close video."""
         self._cap.release()
         self.logger.info("Video closed")
 
-    def _is_opened_impl(self):
+    def _is_opened_impl(self) -> bool:
+        """Check if video is opened.
+        Returns:
+            bool: True if video is opened, False otherwise
+        """
         if not self._cap:
             return False
 
         return self._cap.isOpened()
 
     def _get_frame_impl(self):
+        """Get frame of video.
+
+        Returns:
+            np.ndarray: Frame of video
+        Raises:
+            RuntimeError: If failed to get frame
+        """
         ret, frame = self._cap.read()
         if not ret:
             raise RuntimeError("Failed to get frame")
         return frame
 
-    def _get_shape_impl(self):
+    def _get_shape_impl(self) -> Tuple[int, int, int]:
+        """Get shape of video.
+
+        Returns:
+            Tuple[int, int, int]: Shape of video
+        """
         # Calculate final shape after all modifiers
         shape = list(self._original_shape)
 

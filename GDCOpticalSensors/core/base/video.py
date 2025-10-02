@@ -1,12 +1,13 @@
 from abc import abstractmethod
-from typing import Any, Dict, Tuple
+from typing import Any, Tuple
 
-from GDCOpticalSensors.core.interface.video import Profile, VideoInterface
+from GDCOpticalSensors.core.interface.video import VideoInterface
 from GDCOpticalSensors.core.logger import get_logger
 
 
 class VideoBase(VideoInterface):
     def __init__(self):
+        """Initialize VideoBase."""
         self.logger = get_logger("VideoBase")
 
         self._opened: bool = False
@@ -31,14 +32,14 @@ class VideoBase(VideoInterface):
             self._close_impl()
             self._opened = False
 
-    def get_frame(self):
+    def get_frame(self) -> Any:
         """Get frame of video."""
         if not self.is_opened():
             raise RuntimeError("Video is not opened")
 
         return self._get_frame_impl()
 
-    def get_shape(self):
+    def get_shape(self) -> Tuple[int, int, int]:
         """Get shape of video."""
         if not self.is_opened():
             raise RuntimeError("Video is not opened")
@@ -49,20 +50,25 @@ class VideoBase(VideoInterface):
 
     @abstractmethod
     def _open_impl(self):
+        """Open video."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
     def _close_impl(self):
+        """Close video."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
-    def _get_frame_impl(self):
+    def _get_frame_impl(self) -> Any:
+        """Get frame of video."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
-    def _get_shape_impl(self):
+    def _get_shape_impl(self) -> Tuple[int, int, int]:
+        """Get shape of video."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
     def _is_opened_impl(self):
+        """Check if video is opened."""
         raise NotImplementedError("Not implemented")

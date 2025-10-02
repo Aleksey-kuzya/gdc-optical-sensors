@@ -20,7 +20,14 @@ class VideoConfig(BaseModel):
     device: str = "/dev/video0"
     width: int = 640
     height: int = 480
-    fps: int = 90
+    src_fps: int = 180
+    dst_fps: int = 120
+
+
+class OpticalFlowKernelConfig(BaseModel):
+    """Optical flow kernel configuration."""
+
+    video: VideoConfig = Field(default_factory=VideoConfig)
 
 
 class MavLinkFCConfig(BaseModel):
@@ -41,7 +48,9 @@ class MavLinkOFConfig(BaseModel):
 class Config(BaseModel):
     """Optical flow configuration."""
 
-    video: VideoConfig = Field(default_factory=VideoConfig)
+    kernel: OpticalFlowKernelConfig = Field(
+        default_factory=OpticalFlowKernelConfig,
+    )
     fc: MavLinkFCConfig = Field(default_factory=MavLinkFCConfig)
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
 
