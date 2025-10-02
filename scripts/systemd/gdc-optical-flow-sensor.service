@@ -1,5 +1,7 @@
 [Unit]
 Description=Start optical flow via usb-camera
+After=mavlink-startup.service
+Wants=mavlink-startup.service
 
 [Service]
 User=root
