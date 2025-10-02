@@ -18,9 +18,9 @@ class VideoConfig(BaseModel):
     """Video configuration."""
 
     device: str = "/dev/video0"
-    width: int = 320
-    height: int = 240
-    fps: int = 60
+    width: int = 640
+    height: int = 480
+    fps: int = 90
 
 
 class MavLinkFCConfig(BaseModel):
