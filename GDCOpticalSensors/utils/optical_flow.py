@@ -297,17 +297,17 @@ class Sib5xOpticalFlowLauncher:
                 )
         except KeyboardInterrupt:
             logger.info("Optical Flow service stopping...")
-            should_run = False
 
         # Stop optical flow camera process
+        logger.info("Stopping optical flow camera process")
         process_of_cam.stop()
         if process_of_cam.is_alive():
-            process_of_cam.join()
+            process_of_cam.join(1)
 
         # Stop UPixel optical flow process
         process_of_upixel.stop()
         if process_of_upixel.is_alive():
-            process_of_upixel.join()
+            process_of_upixel.join(1)
 
         # Stop Lidar2000 process
         process_lidar2000.stop()
@@ -317,19 +317,19 @@ class Sib5xOpticalFlowLauncher:
         # Stop flight controller process
         process_fc.stop()
         if process_fc.is_alive():
-            process_fc.join()
-
-        # Stop debugger process
-        if process_video_stream is not None:
-            process_video_stream.stop()
-            if process_video_stream.is_alive():
-                process_video_stream.join()
+            process_fc.join(1)
 
         # Stop video record process
         if process_video_record is not None:
             process_video_record.stop()
             if process_video_record.is_alive():
-                process_video_record.join()
+                process_video_record.join(1)
+
+        # Stop video stream process
+        if process_video_stream is not None:
+            process_video_stream.stop()
+            if process_video_stream.is_alive():
+                process_video_stream.join(1)
 
         logger.info("OpticalFlow sensor service stopped")
 

@@ -1,9 +1,10 @@
 [build-system]
-requires = ["setuptools==76.0.0", "setuptools-scm"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core[pyproject]"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "GDCOpticalSensors"
+version = "0.14.6"
 dependencies = [
     "aiofiles",
     "pydantic",
@@ -11,18 +12,9 @@ dependencies = [
     "pymavlink",
     "pyserial"
 ]
-dynamic = ["version"]
 
 [project.scripts]
 gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Sib5xOpticalFlowLauncher.start"
-
-[tool.setuptools.data-files]
-"lib/systemd/system" = [
-    "scripts/systemd/gdc-optical-flow-sensor.service",
-]
-
-[tool.setuptools.dynamic]
-version = { attr = "GDCOpticalSensors.__version__" }
 
 # Linters options
 [project.optional-dependencies]
@@ -38,9 +30,20 @@ dev = [
     "pytest-cov",
 ]
 
-[tool.setuptools.packages.find]
-include = ["GDCOpticalSensors*"]
-exclude = ["playbooks"]
+[tool.scikit-build]
+# CMake configuration
+cmake.args = [
+    "-DCMAKE_BUILD_TYPE=Release",
+]
+
+# Package discovery and data files
+[tool.scikit-build.sdist]
+include = [
+    "GDCOpticalSensors/**/*",
+    "ctools/**/*",
+    "CMakeLists.txt",
+    "scripts/**/*",
+]
 
 [tool.black]
 line-length = 79

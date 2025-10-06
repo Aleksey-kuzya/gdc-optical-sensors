@@ -75,7 +75,8 @@ class OpticalFlow:
             interpolation=cv2.INTER_LINEAR,
         )
 
-        # if no previous image, backup current image to previous and return failure
+        # if no previous image, backup current image to previous and return
+        # failure
         if self.prev_image is None:
             # backup current image to previous
             self.prev_image = curr_image_grey
@@ -140,7 +141,6 @@ class OpticalFlow:
             # Используем существующие features
             corners0 = self.tracked_features
             self.feature_lifetime += 1
-            # self.logger.debug(f"Using existing features, lifetime: {self.feature_lifetime}, count: {len(corners0) if corners0 is not None else 0}")
 
         corner_time = time.perf_counter() - corner_start
 
@@ -204,7 +204,8 @@ class OpticalFlow:
 
                 dist = np.linalg.norm(valid_corners0 - rev_corners1, axis=1)
                 # Update status for valid points only
-                # Ensure all arrays have compatible shapes for boolean operations
+                # Ensure all arrays have compatible shapes for boolean
+                # operations
                 stRev_flat = stRev.ravel()
                 dist_flat = dist.ravel() if dist.ndim > 1 else dist
                 st_valid_flat = st[valid_indices].ravel()
@@ -253,8 +254,12 @@ class OpticalFlow:
         # Sanity check shapes and handle empty arrays properly
         if good_new.shape != good_old.shape or good_new.shape[0] == 0:
             self.logger.warning(
-                f"No valid points tracked, shapes - new:{good_new.shape}, "
-                f"old:{good_old.shape}, errors:{good_errors.shape}"
+                "No valid points tracked, shapes - new:{0}, "
+                "old: {1}, errors: {2}".format(
+                    good_new.shape,
+                    good_old.shape,
+                    good_errors.shape,
+                )
             )
             return None, None, None, dt
 
@@ -265,10 +270,15 @@ class OpticalFlow:
 
         # print out shape of flow vectors
         self.logger.debug(
-            f"good_new shape: {good_new.shape}, "
-            f"good_old shape: {good_old.shape}, "
-            f"good_errors shape: {good_errors.shape}, "
-            f"flow_vectors shape: {flow_vectors.shape}"
+            "good_new shape: {0}, "
+            "good_old shape: {1}, "
+            "good_errors shape: {2}, "
+            "flow_vectors shape: {3}".format(
+                good_new.shape,
+                good_old.shape,
+                good_errors.shape,
+                flow_vectors.shape,
+            )
         )
 
         # Check if any points were successfully tracked
@@ -276,7 +286,8 @@ class OpticalFlow:
             self.logger.warning("No points successfully tracked")
             return None, None, None, None
 
-        # Calculate weighted average flow rates in x and y axis with outlier filtering
+        # Calculate weighted average flow rates in x and y axis with outlier
+        # filtering.
         # Use inverse of error as weights (lower error = higher weight)
         # Add small epsilon to avoid division by zero
         weights = 1.0 / (good_errors.ravel() + 1e-6)
@@ -319,8 +330,10 @@ class OpticalFlow:
             flow_x = 0
             flow_y = 0
 
-        # OPTIMIZATION 6: Scale flow values back to original image coordinates and apply amplification
-        # We scaled down by 0.5, so scale flow back up by 2.0, then apply amplification factor
+        # OPTIMIZATION 6: Scale flow values back to original image coordinates
+        # and apply amplification.
+        # We scaled down by 0.5, so scale flow back up by 2.0, then apply
+        # amplification factor.
         flow_x = flow_x * (1.0 / self.scale_factor) * self.amplification_factor
         flow_y = flow_y * (1.0 / self.scale_factor) * self.amplification_factor
 
@@ -338,17 +351,30 @@ class OpticalFlow:
                 filtered_count = original_count
 
             self.logger.debug(
-                f"Flow amplitude - X: {flow_x:.3f}, Y: {flow_y:.3f}, "
-                f"Features: {original_count}→{filtered_count}, "
-                f"Lifetime: {self.feature_lifetime}, "
-                f"Amplification: {self.amplification_factor}, "
-                f"Outlier threshold: {self.outlier_threshold}"
+                "Flow amplitude - X: {0:.3f}, Y: {1:.3f}, "
+                "Features: {2}→{3}, "
+                "Lifetime: {4}, "
+                "Amplification: {5}, "
+                "Outlier threshold: {6}".format(
+                    flow_x,
+                    flow_y,
+                    original_count,
+                    filtered_count,
+                    self.feature_lifetime,
+                    self.amplification_factor,
+                    self.outlier_threshold,
+                )
             )
         else:
             self.logger.debug(
-                f"Flow amplitude - X: {flow_x:.3f}, Y: {flow_y:.3f}, "
-                f"Features: 0, Lifetime: {self.feature_lifetime}, "
-                f"Amplification: {self.amplification_factor}"
+                "Flow amplitude - X: {0:.3f}, Y: {1:.3f}, "
+                "Features: 0, Lifetime: {2}, "
+                "Amplification: {3}".format(
+                    flow_x,
+                    flow_y,
+                    self.feature_lifetime,
+                    self.amplification_factor,
+                )
             )
 
         # Log timing information
@@ -382,7 +408,10 @@ class OpticalFlow:
         return self.pitch_vector
 
     def set_amplification_factor(self, factor: float):
-        """Устанавливает коэффициент усиления для увеличения амплитуды optical flow"""
+        """
+        Устанавливает коэффициент усиления для увеличения амплитуды optical
+        flow
+        """
         self.amplification_factor = factor
         self.logger.info(f"Amplification factor set to: {factor}")
 
@@ -410,7 +439,12 @@ class OpticalFlow:
         self.min_features_threshold = min_threshold
         self.feature_search_interval = search_interval
         self.logger.info(
-            f"Feature tracking params: lifetime={max_lifetime}, min_threshold={min_threshold}, search_interval={search_interval}"
+            "Feature tracking params: lifetime={0}, min_threshold={1}, "
+            "search_interval={2}".format(
+                max_lifetime,
+                min_threshold,
+                search_interval,
+            )
         )
 
     def get_feature_tracking_params(self) -> dict:

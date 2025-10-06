@@ -6,7 +6,7 @@ Wants=mavlink-startup.service
 [Service]
 User=root
 WorkingDirectory=/root
-ExecStart=/opt/gdc-python-venv/bin/gdc-optical-flow-sensor
+ExecStart=/opt/venvs/gdc-optical-sensors/bin/gdc-optical-flow-sensor
 Restart=always
 RestartSec = 1s
 

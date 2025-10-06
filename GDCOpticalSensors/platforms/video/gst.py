@@ -7,6 +7,7 @@ Use GStreamerVideoInput for new implementations.
 import ctypes as C
 import os
 from typing import Optional, Tuple
+import sys
 
 import cv2
 import numpy as np
@@ -15,6 +16,54 @@ from GDCOpticalSensors.core.base.video import VideoInputBase, VideoOutputBase
 from GDCOpticalSensors.platforms.video.recording_manager import (
     VideoRecordingManager,
 )
+
+
+def _find_libgstwrapper():
+    """Find libgstwrappers.so library in various locations."""
+    # Possible locations for the library
+    search_paths = [
+        # In venv site-packages (where pip installs packages)
+        os.path.join(
+            sys.prefix,
+            "lib",
+            "python{}.{}".format(*sys.version_info[:2]),
+            "site-packages",
+            "libgstwrappers.so",
+        ),
+        # In venv site-packages with package name
+        os.path.join(
+            sys.prefix,
+            "lib",
+            "python{}.{}".format(*sys.version_info[:2]),
+            "site-packages",
+            "gdc_optical_sensors_cbind",
+            "libgstwrappers.so",
+        ),
+        # In venv lib directory
+        os.path.join(sys.prefix, "lib", "libgstwrappers.so"),
+        # Relative to current file
+        os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "..",
+            "..",
+            "lib",
+            "libgstwrappers.so",
+        ),
+        # In current working directory
+        os.path.join(os.getcwd(), "lib", "libgstwrappers.so"),
+        # In build directory
+        os.path.join(os.getcwd(), "build", "libgstwrappers.so"),
+        # System library path
+        "libgstwrappers.so",
+    ]
+
+    for path in search_paths:
+        if os.path.exists(path):
+            return os.path.abspath(path)
+
+    # If not found, return the original path for backward compatibility
+    return os.path.abspath("lib/libgstwrappers.so")
 
 
 class CvGstVideoInputV4l2(VideoInputBase):
@@ -281,7 +330,9 @@ class GstVideoOutputRecorder(VideoOutputBase):
         self._current_file_path: Optional[str] = None
 
     def _open_impl(self):
-        self._lib = C.CDLL(os.path.abspath("lib/libgstshim.so"))
+        lib_path = _find_libgstwrapper()
+        self.logger.info(f"Loading libgstshim from: {lib_path}")
+        self._lib = C.CDLL(lib_path)
         self._lib.gstshim_init.argtypes = [
             C.c_char_p,
             C.c_int,

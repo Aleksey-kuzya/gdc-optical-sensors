@@ -275,8 +275,14 @@ class MavLinkEntry:
         entry._start_entry_impl(mailbox, stop_event)
         start_event.set()
 
-        while not stop_event.is_set():
-            time.sleep(0.5)
+        try:
+            while not stop_event.is_set():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            logger.info("Process loop stopping...: KeyboardInterrupt")
+        except Exception as e:
+            logger.fatal("Process loop stopping...")
+            logger.exception(e)
 
         start_event.clear()
 

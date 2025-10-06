@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  configure)
+    VENV_DIR="/opt/venvs/gdc-optical-sensors"
+
+    # найдём site-packages внутри venv без вызова сложных тулов
+    VENV_SITE=""
+    for d in "$VENV_DIR"/lib/python*/site-packages; do
+      [ -d "$d" ] && VENV_SITE="$d" && break
+    done
+
+    # путь к системному .so из python3-opencv
+    SYS_CV2_SO="$(/usr/bin/python3 - <<'PY'
+import cv2, pathlib
+print(pathlib.Path(cv2.__file__).resolve())
+PY
+)"
+    if [ -z "$VENV_SITE" ] || [ ! -f "$SYS_CV2_SO" ]; then
+      # ничего не делаем, чтобы не ронять установку
+      exit 0
+    fi
+
+    # очищаем возможные колёса cv2 внутри venv
+    rm -f "$VENV_SITE"/cv2*.so 2>/dev/null || true
+    [ -L "$VENV_SITE/cv2" ] || [ -d "$VENV_SITE/cv2" ] && rm -rf "$VENV_SITE/cv2" || true
+
+    # создаём симлинк на системный .so (имя должно совпадать с basename)
+    ln -sfn "$(readlink -f "$SYS_CV2_SO")" "$VENV_SITE/$(basename "$SYS_CV2_SO")"
+
+    # необязательная проверка (не падать, если что-то не так)
+    "$VENV_DIR/bin/python" - <<'PY' || true
+import cv2; import sys; print(cv2.__file__)
+PY
+  ;;
+esac
+
+exit 0
