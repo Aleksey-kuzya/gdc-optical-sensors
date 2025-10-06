@@ -13,6 +13,8 @@ class CommandData:
     time_usec: int
     command: str
 
+import numpy as np
+
 
 @dataclasses.dataclass
 class OpticalFlowData:
@@ -24,6 +26,17 @@ class OpticalFlowData:
     flow_comp_m_y: int
     ground_distance: float
     quality: int
+
+
+@dataclasses.dataclass
+class OpticalFlowStreamData:
+    timestamp: float
+    frame: np.ndarray
+    roll_vector: float
+    pitch_vector: float
+    flow_points: np.ndarray
+    flow_vectors_x: np.ndarray
+    flow_vectors_y: np.ndarray
 
 
 @dataclasses.dataclass

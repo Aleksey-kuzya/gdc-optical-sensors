@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Tuple
 
 import numpy as np
 
@@ -15,29 +15,42 @@ class Profile:
 
 
 class VideoInterface(ABC):
-    """Video interface."""
+    """Base interface for video backend operations."""
 
     @abstractmethod
     def open(self):
-        """Open video."""
+        """Open video backend."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
     def is_opened(self) -> bool:
-        """Check if video is opened."""
+        """Check if video backend is opened."""
         raise NotImplementedError("Not implemented")
 
     @abstractmethod
     def close(self):
-        """Close video."""
+        """Close video backend."""
         raise NotImplementedError("Not implemented")
+
+    @abstractmethod
+    def get_shape(self) -> Tuple[int, int, int]:
+        """Get shape of video."""
+        raise NotImplementedError("Not implemented")
+
+
+class VideoInputInterface(VideoInterface):
+    """Interface for video input operations."""
 
     @abstractmethod
     def get_frame(self) -> np.ndarray:
-        """Get frame."""
+        """Get frame from video input."""
         raise NotImplementedError("Not implemented")
 
+
+class VideoOutputInterface(VideoInterface):
+    """Interface for video output operations."""
+
     @abstractmethod
-    def get_shape(self) -> Tuple[int, int]:
-        """Get shape of video."""
+    def put_frame(self, frame: np.ndarray):
+        """Put frame to video output."""
         raise NotImplementedError("Not implemented")

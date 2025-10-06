@@ -19,10 +19,15 @@ class Process(mp.Process):
         target: Callable,
         name: str,
         mailbox_size: int = 4,
+        mailbox_timeout: float = 0.01,
     ):
         self._start_event = mp.Event()
         self._stop_event = mp.Event()
-        self._mailbox = MailBox(name=name, maxsize=4)
+        self._mailbox = MailBox(
+            name=name,
+            maxsize=mailbox_size,
+            timeout=mailbox_timeout,
+        )
 
         super().__init__(
             target=target,

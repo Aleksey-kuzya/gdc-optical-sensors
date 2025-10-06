@@ -1,15 +1,17 @@
 """
-CvGstVideo - GStreamer implementation for video capture.
+CvGstVideo - Legacy GStreamer implementation for video capture.
+This class is kept for backward compatibility.
+Use GStreamerVideoInput for new implementations.
 """
 
 from typing import Tuple
 
 import cv2
 
-from GDCOpticalSensors.core.base.video import VideoBase
+from GDCOpticalSensors.core.base.video import VideoInputBase
 
 
-class CvGstVideo(VideoBase):
+class CvGstVideoInputV4l2(VideoInputBase):
     """CV GStreamer video.
     Args:
         device: Device of the video
