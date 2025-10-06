@@ -4,12 +4,17 @@ This class is kept for backward compatibility.
 Use GStreamerVideoInput for new implementations.
 """
 
-from typing import Tuple
+import ctypes as C
+import os
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
 
 from GDCOpticalSensors.core.base.video import VideoInputBase, VideoOutputBase
+from GDCOpticalSensors.platforms.video.recording_manager import (
+    VideoRecordingManager,
+)
 
 
 class CvGstVideoInputV4l2(VideoInputBase):
@@ -129,12 +134,10 @@ class CvGstVideoInputV4l2(VideoInputBase):
         if not self._cap.isOpened():
             raise RuntimeError("Failed to open video")
 
-        self.logger.info("Video opened")
-
     def _close_impl(self):
         """Close video."""
         self._cap.release()
-        self.logger.info("Video closed")
+        self._cap = None
 
     def _is_opened_impl(self) -> bool:
         """Check if video is opened.
@@ -244,12 +247,10 @@ class CvGstVideoOutputShmem(VideoOutputBase):
         )
         if not self._cap.isOpened():
             raise RuntimeError("Failed to open video")
-        self.logger.info("Video opened")
 
     def _close_impl(self):
         """Close video."""
         self._cap.release()
-        self.logger.info("Video closed")
 
     def _get_shape_impl(self) -> Tuple[int, int, int]:
         """Get shape of video."""
@@ -258,3 +259,187 @@ class CvGstVideoOutputShmem(VideoOutputBase):
     def _put_frame_impl(self, frame: np.ndarray):
         """Put frame to video."""
         self._cap.write(frame)
+
+
+class GstVideoOutputRecorder(VideoOutputBase):
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        dst_fps: int,
+        color_format: str = "NV12",
+        recording_manager: Optional[VideoRecordingManager] = None,
+    ):
+        super().__init__(name="GstVideoOutputRecorder")
+        self._width = width
+        self._height = height
+        self._dst_fps = dst_fps
+        self._color_format = color_format
+        self._recording_manager = recording_manager
+
+        self._lib = None
+        self._current_file_path: Optional[str] = None
+
+    def _open_impl(self):
+        self._lib = C.CDLL(os.path.abspath("lib/libgstshim.so"))
+        self._lib.gstshim_init.argtypes = [
+            C.c_char_p,
+            C.c_int,
+            C.c_int,
+            C.c_char_p,
+        ]
+        self._lib.gstshim_init.restype = C.c_int
+        self._lib.gstshim_push_frame.argtypes = [
+            C.POINTER(C.c_uint8),
+            C.c_uint32,
+            C.c_uint64,
+            C.c_uint64,
+        ]
+        self._lib.gstshim_push_frame.restype = C.c_int
+        self._lib.gstshim_finalize.argtypes = []
+        self._lib.gstshim_finalize.restype = C.c_int
+
+        self.logger.info("GstVideoOutputRecorder backend initialized")
+
+        # Determine output file path
+        if self._recording_manager:
+            self.logger.info(
+                "Using video recording manager. Preparing new recording file"
+            )
+            self._current_file_path = (
+                self._recording_manager.prepare_new_recording()
+            )
+        else:
+            self._current_file_path = "test-record.mp4"
+            self.logger.info(
+                "No video recording manager. Using test file {0}".format(
+                    self._current_file_path,
+                ),
+            )
+
+        # Initialize the pipeline
+        rc = self._lib.gstshim_init(
+            self._current_file_path.encode("utf-8"),
+            self._width,
+            self._height,
+            self._color_format.encode("utf-8"),
+        )
+        if rc != 0:
+            raise RuntimeError("Failed to initialize the pipeline")
+
+    def _close_impl(self):
+        self._lib.gstshim_finalize()
+
+    def _get_shape_impl(self) -> Tuple[int, int, int]:
+        return self._width, self._height, 3
+
+    def _put_frame_impl(self, frame: np.ndarray):
+        frame_ptr = frame[0].ctypes.data_as(C.POINTER(C.c_uint8))
+        self._lib.gstshim_push_frame(
+            frame_ptr,
+            C.c_uint32(frame[0].size),
+            C.c_uint64(frame[1]),
+            C.c_uint64(frame[1]),
+        )
+
+    def _is_opened_impl(self) -> bool:
+        return self._lib is not None
+
+    def get_current_file_path(self) -> Optional[str]:
+        """Get the current recording file path.
+
+        Returns:
+            Optional[str]: Current file path or None if not recording
+        """
+        return self._current_file_path
+
+    def get_storage_info(self) -> Optional[dict]:
+        """Get storage information if recording manager is available.
+
+        Returns:
+            Optional[dict]: Storage information or None if no recording manager
+        """
+        if self._recording_manager:
+            return self._recording_manager.get_storage_info()
+        return None
+
+    def start_new_recording_session(self) -> str:
+        """Start a new recording session with a new file.
+
+        Returns:
+            str: Path to the new recording file
+
+        Raises:
+            RuntimeError: If recording manager is not available or failed to
+            create new file
+        """
+        if not self._recording_manager:
+            raise RuntimeError("Recording manager not available")
+
+        # Finalize current recording if any
+        if self._lib is not None:
+            self._lib.gstshim_finalize()
+
+        # Prepare new recording file
+        new_file_path = self._recording_manager.prepare_new_recording()
+        self._current_file_path = new_file_path
+
+        # Initialize new pipeline
+        rc = self._lib.gstshim_init(
+            self._current_file_path.encode("utf-8"),
+            self._width,
+            self._height,
+            self._color_format.encode("utf-8"),
+        )
+        if rc != 0:
+            raise RuntimeError("Failed to initialize new recording pipeline")
+
+        self.logger.info(f"Started new recording session: {new_file_path}")
+        return new_file_path
+
+
+def create_video_recorder(
+    width: int,
+    height: int,
+    dst_fps: int,
+    color_format: str = "NV12",
+    recording_config: Optional[dict] = None,
+) -> GstVideoOutputRecorder:
+    """Create a video recorder with optional circular recording support.
+
+    Args:
+        width: Video width
+        height: Video height
+        dst_fps: Destination FPS
+        color_format: Color format (default: "NV12")
+        recording_config: Recording configuration dict with keys:
+            - enabled: bool - Enable recording
+            - output_directory: str - Output directory
+            - max_storage_size_mb: int - Max storage size in MB
+            - file_name_prefix: str - File name prefix
+
+    Returns:
+        GstVideoOutputRecorder: Configured video recorder
+    """
+    recording_manager = None
+
+    if recording_config and recording_config.get("enabled", False):
+        recording_manager = VideoRecordingManager(
+            output_directory=recording_config.get(
+                "output_directory", "/var/lib/gdc-optical-sensors/recordings"
+            ),
+            max_storage_size_mb=recording_config.get(
+                "max_storage_size_mb", 1024
+            ),
+            file_name_prefix=recording_config.get(
+                "file_name_prefix", "recording"
+            ),
+        )
+
+    return GstVideoOutputRecorder(
+        width=width,
+        height=height,
+        dst_fps=dst_fps,
+        color_format=color_format,
+        recording_manager=recording_manager,
+    )

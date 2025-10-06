@@ -27,7 +27,10 @@ from GDCOpticalSensors.platforms.types.data import (
 from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoInputV4l2 as VideoInput,
 )
-from GDCOpticalSensors.utils.debugger import Sib5xVideoStream
+from GDCOpticalSensors.utils.debugger import (
+    Sib5xVideoRecorder,
+    Sib5xVideoStream,
+)
 
 
 def optical_flow_loop(
@@ -175,12 +178,12 @@ def optical_flow_loop(
         logger.error("Optical Flow Loop stopping...: {0}".format(e))
 
     stop_event.set()
+    video_input.close()
+    time.sleep(1)
 
     if stop_event.is_set():
-        logger.info("Optical Flow Loop stopping...")
         start_event.clear()
-        video_input.close()
-        logger.info("Optical Flow Loop stopped")
+    logger.info("Optical Flow Loop stopped")
 
 
 class Sib5xOpticalFlowLauncher:
@@ -201,6 +204,17 @@ class Sib5xOpticalFlowLauncher:
         if not process_video_stream.wait_is_started():
             logger.warning("Debugger process not started")
             process_video_stream = None
+
+        # Start video record process
+        process_video_record = Process(
+            Sib5xVideoRecorder.loop,
+            "video-record-process",
+            mailbox_timeout=1.0,
+        )
+        process_video_record.start()
+        if not process_video_record.wait_is_started():
+            logger.warning("Video record process not started")
+            process_video_record = None
 
         # Create workers for optical flow
         # Start Flight controller process
@@ -249,6 +263,8 @@ class Sib5xOpticalFlowLauncher:
         # Configure and start mail service
         if process_video_stream is not None:
             mail.register_mailbox(process_video_stream.get_mailbox())
+        if process_video_record is not None:
+            mail.register_mailbox(process_video_record.get_mailbox())
         mail.register_mailbox(process_fc.get_mailbox())
         mail.register_mailbox(process_of_cam.get_mailbox())
         mail.register_mailbox(process_of_upixel.get_mailbox())
@@ -308,6 +324,12 @@ class Sib5xOpticalFlowLauncher:
             process_video_stream.stop()
             if process_video_stream.is_alive():
                 process_video_stream.join()
+
+        # Stop video record process
+        if process_video_record is not None:
+            process_video_record.stop()
+            if process_video_record.is_alive():
+                process_video_record.join()
 
         logger.info("OpticalFlow sensor service stopped")
 

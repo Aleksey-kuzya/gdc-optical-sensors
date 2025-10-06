@@ -24,7 +24,17 @@ class VideoInputConfig(BaseModel):
     dst_fps: int = 120
 
 
-class VideoOutputConfig(BaseModel):
+class VideoRecordingConfig(BaseModel):
+    """Video recording configuration."""
+
+    enabled: bool = True
+    output_directory: str = "/media/gdc-optical-sensors/data"
+    max_storage_size_mb: int = 30  # Maximum storage size in MB
+    file_name_prefix: str = "recording"
+    color_format: str = "NV12"
+
+
+class VideoStreamConfig(BaseModel):
     """Video output configuration."""
 
     socket_path: str = "/tmp/gst_shm_stream"
@@ -37,7 +47,10 @@ class OpticalFlowKernelConfig(BaseModel):
     video_output_enable: bool = True
 
     video_input: VideoInputConfig = Field(default_factory=VideoInputConfig)
-    video_output: VideoOutputConfig = Field(default_factory=VideoOutputConfig)
+    video_output: VideoStreamConfig = Field(default_factory=VideoStreamConfig)
+    video_recording: VideoRecordingConfig = Field(
+        default_factory=VideoRecordingConfig
+    )
 
 
 class MavLinkFCConfig(BaseModel):

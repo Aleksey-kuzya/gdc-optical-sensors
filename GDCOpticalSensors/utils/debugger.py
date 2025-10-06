@@ -7,6 +7,7 @@ import numpy as np
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.platforms.video.gst import create_video_recorder
 from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoOutputShmem as VideoOutput,
 )
@@ -187,3 +188,60 @@ class Sib5xVideoStream:
         video_output.close()
 
         logger.info("Sib5xVideoStream stopped")
+
+
+class Sib5xVideoRecorder:
+    """Video recorder."""
+
+    @classmethod
+    def loop(
+        cls,
+        start_event: mp.Event,
+        stop_event: mp.Event,
+        mailbox: MailBox,
+    ):
+        """Loop for debugger."""
+        logger = get_logger("Sib5xVideoRecorder")
+        logger.info("Sib5xVideoRecorder started")
+
+        config = OpticalFlowSyncConfigManager.load()
+        width = config.kernel.video_input.width
+        height = config.kernel.video_input.height
+        fps = config.kernel.video_input.dst_fps
+
+        video_recorder = create_video_recorder(
+            width=width,
+            height=height,
+            dst_fps=fps,
+            color_format=config.kernel.video_recording.color_format,
+            recording_config=dict(config.kernel.video_recording),
+        )
+        video_recorder.open()
+
+        start_event.set()
+        start_timestamp = None
+
+        try:
+            while not stop_event.is_set():
+                msg = mailbox.get_input_wait()
+                if msg is None:
+                    logger.error("Data is None")
+                    continue
+                if msg.get_type() == "optical_flow_stream":
+                    data = msg.get_data()
+                    if start_timestamp is None:
+                        start_timestamp = data.timestamp
+                    pts = data.timestamp - start_timestamp
+
+                    video_recorder.put_frame((data.frame, pts))
+        except KeyboardInterrupt:
+            logger.info("Sib5xVideoRecorder stopping...: KeyboardInterrupt")
+        except Exception as e:
+            logger.error("Sib5xVideoRecorder stopping...: {0}".format(e))
+
+        stop_event.set()
+        start_event.clear()
+
+        video_recorder.close()
+
+        logger.info("Sib5xVideoRecorder stopped")
