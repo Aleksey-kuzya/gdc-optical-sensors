@@ -14,7 +14,7 @@ from GDCOpticalSensors.config.manager import (
 )
 
 
-class VideoConfig(BaseModel):
+class VideoInputConfig(BaseModel):
     """Video configuration."""
 
     device: str = "/dev/video0"
@@ -24,10 +24,20 @@ class VideoConfig(BaseModel):
     dst_fps: int = 120
 
 
+class VideoOutputConfig(BaseModel):
+    """Video output configuration."""
+
+    socket_path: str = "/tmp/gst_shm_stream"
+    dst_fps: int = 60
+
+
 class OpticalFlowKernelConfig(BaseModel):
     """Optical flow kernel configuration."""
 
-    video: VideoConfig = Field(default_factory=VideoConfig)
+    video_output_enable: bool = True
+
+    video_input: VideoInputConfig = Field(default_factory=VideoInputConfig)
+    video_output: VideoOutputConfig = Field(default_factory=VideoOutputConfig)
 
 
 class MavLinkFCConfig(BaseModel):

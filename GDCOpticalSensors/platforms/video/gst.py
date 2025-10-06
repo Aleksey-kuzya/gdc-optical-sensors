@@ -7,8 +7,9 @@ Use GStreamerVideoInput for new implementations.
 from typing import Tuple
 
 import cv2
+import numpy as np
 
-from GDCOpticalSensors.core.base.video import VideoInputBase
+from GDCOpticalSensors.core.base.video import VideoInputBase, VideoOutputBase
 
 
 class CvGstVideoInputV4l2(VideoInputBase):
@@ -180,3 +181,80 @@ class CvGstVideoInputV4l2(VideoInputBase):
             shape.append(3)  # Assuming 3 channels for RGB/BGR
 
         return tuple(shape)
+
+
+class CvGstVideoOutputShmem(VideoOutputBase):
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        dst_fps: int,
+        socket_path: str,
+        color_format: str = "NV12",
+    ):
+        super().__init__(name="CvGstVideoOutputShmem")
+
+        self._width = width
+        self._height = height
+        self._dst_fps = dst_fps
+
+        self._socket_path = socket_path
+        if color_format == "NV12":
+            self._shmem_size = width * height * 3 // 2 * 2
+        else:
+            raise ValueError(f"Unsupported color format: {color_format}")
+
+        self._cap: cv2.VideoWriter = None
+
+    def _is_opened_impl(self) -> bool:
+        """Check if video is opened.
+        Returns:
+            bool: True if video is opened, False otherwise
+        """
+        if not self._cap:
+            return False
+
+        return self._cap.isOpened()
+
+    def _open_impl(self):
+        pipeline = (
+            "appsrc "
+            "name=appsrc "
+            "is-live=false "
+            "format=time do-timestamp=false "
+        )
+        pipeline += (
+            "caps=video/x-raw,"
+            "format=NV12,width={0},height={1},framerate={2}/1 !"
+        ).format(self._width, self._height, self._dst_fps)
+        pipeline += (
+            "shmsink socket-path={0} "
+            "sync=false "
+            "wait-for-connection=false shm-size={1}"
+        ).format(self._socket_path, self._shmem_size)
+
+        self.logger.info(f"Pipeline: {pipeline}")
+        self._cap = cv2.VideoWriter(
+            pipeline,
+            cv2.CAP_GSTREAMER,
+            0,
+            self._dst_fps,
+            (self._width, self._height),
+            False,
+        )
+        if not self._cap.isOpened():
+            raise RuntimeError("Failed to open video")
+        self.logger.info("Video opened")
+
+    def _close_impl(self):
+        """Close video."""
+        self._cap.release()
+        self.logger.info("Video closed")
+
+    def _get_shape_impl(self) -> Tuple[int, int, int]:
+        """Get shape of video."""
+        return self._width, self._height, 3
+
+    def _put_frame_impl(self, frame: np.ndarray):
+        """Put frame to video."""
+        self._cap.write(frame)

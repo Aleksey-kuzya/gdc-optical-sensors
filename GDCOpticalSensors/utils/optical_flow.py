@@ -2,7 +2,6 @@
 This module contains the code for the OpticalFlowLauncher class.
 """
 
-import asyncio
 import multiprocessing as mp
 import sys
 import time
@@ -20,8 +19,15 @@ from GDCOpticalSensors.platforms.mav.flight_controller import (
 )
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
-from GDCOpticalSensors.platforms.types.data import CommandType, OpticalFlowData
-from GDCOpticalSensors.platforms.video.gst import CvGstVideo
+from GDCOpticalSensors.platforms.types.data import (
+    CommandType,
+    OpticalFlowData,
+    OpticalFlowStreamData,
+)
+from GDCOpticalSensors.platforms.video.gst import (
+    CvGstVideoInputV4l2 as VideoInput,
+)
+from GDCOpticalSensors.utils.debugger import Sib5xVideoStream
 
 
 def optical_flow_loop(
@@ -38,13 +44,13 @@ def optical_flow_loop(
     logger = get_logger("OpticalFlowLoop")
     config = OpticalFlowSyncConfigManager.load().kernel
 
-    # Open video
-    video = CvGstVideo(**dict(config.video))
-    video.open()
+    # Open video input
+    video_input = VideoInput(**dict(config.video_input))
+    video_input.open()
 
-    width = config.video.width
-    height = config.video.height
-    fps = config.video.dst_fps
+    width = config.video_input.width
+    height = config.video_input.height
+    fps = config.video_input.dst_fps
 
     # Open optical flow
     of = OpticalFlow()
@@ -56,89 +62,151 @@ def optical_flow_loop(
     it = 0
     debug_period_s = 2
     start_time = time.perf_counter()
-
     suspended = True
-
-    while not stop_event.is_set():
-        frame = video.get_frame()
-
-        # wait commands from FC
-        msg = mailbox.get_input()
-        if msg:
-            msg_type = msg.get_type()
-            if msg_type == "command":
-                command = msg.get_data()
-                if command == CommandType.SUSPEND:
-                    logger.info("Optical flow suspended")
-                    suspended = True
-                    of.reset_state()
-                elif command == CommandType.RESUME:
-                    logger.info("Optical flow resumed")
-                    suspended = False
-
-        optical_flow_received_timestamp = time.perf_counter()
-
-        # if process is not suspended, process the frame
-        if not suspended:
+    try:
+        while not stop_event.is_set():
+            frame = video_input.get_frame()
             gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
-            gray = of.pre_process(gray)
-            of.process(gray, optical_flow_received_timestamp)
+            optical_flow_received_timestamp = time.perf_counter_ns()
 
-        # Prepare OF packet
-        roll_vector = of.get_roll_vector() * fps / (width / 2)
-        pitch_vector = of.get_pitch_vector() * fps / (height / 2)
+            # wait commands from FC
+            msg = mailbox.get_input()
+            if msg:
+                msg_type = msg.get_type()
+                if msg_type == "command":
+                    command = msg.get_data()
+                    if command == CommandType.SUSPEND:
+                        logger.info("Optical flow suspended")
+                        suspended = True
+                        of.reset_state()
+                    elif command == CommandType.RESUME:
+                        logger.info("Optical flow resumed")
+                        suspended = False
 
-        data = OpticalFlowData(
-            time_usec=0,
-            sensor_id=0,
-            flow_x=roll_vector,
-            flow_y=pitch_vector,
-            flow_comp_m_x=0,
-            flow_comp_m_y=0,
-            ground_distance=0,
-            quality=245,
-        )
-        msg = Message(
-            "optical_flow_camera", data, optical_flow_received_timestamp
-        )
-        mailbox.put_output(msg)
+                # if process is not suspended, process the frame
+            if not suspended:
+                gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+                gray = of.pre_process(gray)
+                of.process(gray, optical_flow_received_timestamp)
 
-        it += 1
-        end_time = time.perf_counter()
-        if end_time - start_time > debug_period_s:
-            logger.info(
-                "FPS: {0:4.1f}; "
-                "Roll vector: {1:+4.3f}; "
-                "Pitch vector: {2:+4.3f}".format(
-                    it / (end_time - start_time),
-                    roll_vector,
-                    pitch_vector,
-                ),
+            # Prepare OF packet
+            roll_vector = of.get_roll_vector() * fps / (width / 2)
+            pitch_vector = of.get_pitch_vector() * fps / (height / 2)
+    
+            data = OpticalFlowData(
+                time_usec=0,
+                sensor_id=0,
+                flow_x=roll_vector,
+                flow_y=pitch_vector,
+                flow_comp_m_x=0,
+                flow_comp_m_y=0,
+                ground_distance=0,
+                quality=245,
             )
-            start_time = end_time
-            it = 0
+            msg = Message(
+                "optical_flow_camera", data, optical_flow_received_timestamp
+            )
+            mailbox.put_output(msg)
+    
+            it += 1
+            end_time = time.perf_counter()
+            if end_time - start_time > debug_period_s:
+                logger.info(
+                    "FPS: {0:4.1f}; "
+                    "Roll vector: {1:+4.3f}; "
+                    "Pitch vector: {2:+4.3f}".format(
+                        it / (end_time - start_time),
+                        roll_vector,
+                        pitch_vector,
+                    ),
+                )
 
-        if stop_event.is_set():
-            start_event.clear()
-            logger.info("Optical Flow Loop stopped")
-            break
+            roll_vector = of.get_roll_vector() * fps / (width / 2)
+            pitch_vector = of.get_pitch_vector() * fps / (height / 2)
+
+            data = OpticalFlowData(
+                time_usec=0,
+                sensor_id=0,
+                flow_x=roll_vector,
+                flow_y=pitch_vector,
+                flow_comp_m_x=0,
+                flow_comp_m_y=0,
+                ground_distance=0,
+                quality=245,
+            )
+            msg = Message(
+                "optical_flow_camera", data, optical_flow_received_timestamp
+            )
+            mailbox.put_output(msg)
+
+            if config.video_output_enable:
+                msg = Message(
+                    "optical_flow_stream",
+                    OpticalFlowStreamData(
+                        timestamp=optical_flow_received_timestamp,
+                        frame=frame,
+                        roll_vector=roll_vector,
+                        pitch_vector=pitch_vector,
+                        flow_points=flow_points,
+                        flow_vectors_x=flow_vectors_x,
+                        flow_vectors_y=flow_vectors_y,
+                    ),
+                    optical_flow_received_timestamp,
+                )
+                mailbox.put_output(msg)
+
+            it += 1
+            end_time = time.perf_counter()
+            if end_time - start_time > debug_period_s:
+                logger.info(
+                    "FPS: {0:4.1f}; "
+                    "Roll vector: {1:+4.3f}; "
+                    "Pitch vector: {2:+4.3f}".format(
+                        it / (end_time - start_time),
+                        roll_vector,
+                        pitch_vector,
+                    ),
+                )
+                start_time = end_time
+                it = 0
+    except KeyboardInterrupt:
+        logger.info("Optical Flow Loop stopping...: KeyboardInterrupt")
+    except Exception as e:
+        logger.error("Optical Flow Loop stopping...: {0}".format(e))
+
+    stop_event.set()
+
+    if stop_event.is_set():
+        logger.info("Optical Flow Loop stopping...")
+        start_event.clear()
+        video_input.close()
+        logger.info("Optical Flow Loop stopped")
 
 
 class Sib5xOpticalFlowLauncher:
     """Optical Flow Launcher."""
 
     @classmethod
-    async def main(cls):
-        config = OpticalFlowSyncConfigManager.load()
+    def main(cls):
         logger = get_logger("Launcher")
         logger.info("Optical Flow service starting...")
+
+        # Start video stream loop
+        process_video_stream = Process(
+            Sib5xVideoStream.loop,
+            "video-stream-process",
+            mailbox_timeout=1.0,
+        )
+        process_video_stream.start()
+        if not process_video_stream.wait_is_started():
+            logger.warning("Debugger process not started")
+            process_video_stream = None
 
         # Create workers for optical flow
         # Start Flight controller process
         process_fc = Process(
             MavLinkFlightController._process_loop,
             "fc-process",
-            config.fc,
         )
         process_fc.start()
         if not process_fc.wait_is_started():
@@ -179,11 +247,18 @@ class Sib5xOpticalFlowLauncher:
         mail = MailServiceThread()
 
         # Configure and start mail service
+        if process_video_stream is not None:
+            mail.register_mailbox(process_video_stream.get_mailbox())
         mail.register_mailbox(process_fc.get_mailbox())
         mail.register_mailbox(process_of_cam.get_mailbox())
         mail.register_mailbox(process_of_upixel.get_mailbox())
         mail.register_mailbox(process_lidar2000.get_mailbox())
 
+        if process_video_stream is not None:
+            mail.subscribe(
+                process_video_stream.get_mailbox(),
+                "optical_flow_stream",
+            )
         mail.subscribe(process_of_cam.get_mailbox(), "command")
         mail.subscribe(process_fc.get_mailbox(), "rangefinder")
         mail.subscribe(process_fc.get_mailbox(), "optical_flow_camera")
@@ -192,17 +267,21 @@ class Sib5xOpticalFlowLauncher:
         logger.info("Optical Flow service started")
 
         should_run = True
-        while should_run:
-            should_run &= process_of_cam.is_started()
-            should_run &= process_fc.is_started()
-            should_run &= process_of_upixel.is_started()
-            should_run &= process_lidar2000.is_started()
-            await asyncio.sleep(1)
-        else:
-            logger.fatal(
-                "OpticalFlow sensor service stopping... "
-                "Reason: internal error",
-            )
+        try:
+            while should_run:
+                should_run &= process_of_cam.is_started()
+                should_run &= process_fc.is_started()
+                should_run &= process_of_upixel.is_started()
+                should_run &= process_lidar2000.is_started()
+                time.sleep(1)
+            else:
+                logger.fatal(
+                    "OpticalFlow sensor service stopping... "
+                    "Reason: internal error",
+                )
+        except KeyboardInterrupt:
+            logger.info("Optical Flow service stopping...")
+            should_run = False
 
         # Stop optical flow camera process
         process_of_cam.stop()
@@ -224,13 +303,19 @@ class Sib5xOpticalFlowLauncher:
         if process_fc.is_alive():
             process_fc.join()
 
+        # Stop debugger process
+        if process_video_stream is not None:
+            process_video_stream.stop()
+            if process_video_stream.is_alive():
+                process_video_stream.join()
+
         logger.info("OpticalFlow sensor service stopped")
 
         return 0
 
     @classmethod
     def start(cls):
-        return asyncio.run(cls.main())
+        return cls.main()
 
 
 if __name__ == "__main__":
