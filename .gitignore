@@ -11,3 +11,19 @@ __pycache__
 coverage.xml
 htmlcov/
 .pytest_cache/
+
+# debian build artifacts
+debian/.debhelper/
+debian/gdc-optical-sensors/
+debian/*.deb
+debian/*.buildinfo
+debian/*.changes
+debian/*.debhelper.*
+debian/*.debhelper
+debian/*.substvars
+debian/debhelper-build-stamp
+debian/files
+obj-*/
+.debs
+
+debian-build/

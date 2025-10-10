@@ -161,30 +161,39 @@ class Sib5xVideoStream:
         start_event.set()
 
         last_stream_time = time.perf_counter()
+        prev_frame = None
         try:
             while not stop_event.is_set():
-                msg = mailbox.get_input_wait()
-                if msg is None:
-                    logger.error("Data is None")
+                if not config.kernel.video_output_enable:
+                    time.sleep(10)
                     continue
-                if msg.get_type() == "optical_flow_stream":
+
+                msg = mailbox.get_input_wait(timeout=1 / fps / 10)
+
+                now_time = time.perf_counter()
+                dt = now_time - last_stream_time
+                should_send = dt > 1.0 / fps
+
+                if msg is None:
+                    frame = prev_frame
+                elif msg.get_type() == "optical_flow_stream":
                     data = msg.get_data()
-                    if config.kernel.video_output_enable:
-                        now_time = time.perf_counter()
-                        dt = now_time - last_stream_time
-                        if dt > 1.0 / fps:
-                            frame = draw_optical_flow_vectors(
-                                data.frame,
-                                data.roll_vector,
-                                data.pitch_vector,
-                                width,
-                                height,
-                                data.flow_points,
-                                data.flow_vectors_x,
-                                data.flow_vectors_y,
-                            )
-                            video_output.put_frame(frame)
-                            last_stream_time = now_time
+                    frame = draw_optical_flow_vectors(
+                        data.frame,
+                        data.roll_vector,
+                        data.pitch_vector,
+                        width,
+                        height,
+                        data.flow_points,
+                        data.flow_vectors_x,
+                        data.flow_vectors_y,
+                    )
+                    prev_frame = frame
+
+                if should_send and frame is not None:
+                    video_output.put_frame(frame)
+                    last_stream_time = now_time
+
         except KeyboardInterrupt:
             logger.info("Sib5xVideoStream stopping...: KeyboardInterrupt")
         except Exception as e:

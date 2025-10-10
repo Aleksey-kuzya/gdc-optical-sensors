@@ -49,12 +49,14 @@ class MailBox:
             self._input_queue.get()
             self._input_queue.put(msg, block=False)
 
-    def get_input_wait(self) -> Message:
+    def get_input_wait(self, timeout: float = None) -> Message:
         """Get message from input queue. Blocking.
 
         Returns:
             Message: Message.
         """
+        if timeout is None:
+            timeout = self._timeout
         try:
             msg = self._input_queue.get(block=True, timeout=self._timeout)
         except queue.Empty:
