@@ -1,3 +1,10 @@
+gdc-optical-sensors (0.14.8-dev1) unstable; urgency=medium
+
+  * TODO Add changelog.
+
+ -- Letat Uletat <letat@uletat.com>  Mon, 06 Oct 2025 12:00:00 +0300
+
+
 gdc-optical-sensors (0.12.0-9) unstable; urgency=medium
 
   * Initial release.

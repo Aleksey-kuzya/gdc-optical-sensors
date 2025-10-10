@@ -6,16 +6,13 @@ Use GStreamerVideoInput for new implementations.
 
 import ctypes as C
 import os
-from typing import Optional, Tuple
 import sys
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
 
 from GDCOpticalSensors.core.base.video import VideoInputBase, VideoOutputBase
-from GDCOpticalSensors.platforms.video.recording_manager import (
-    VideoRecordingManager,
-)
 
 
 def _find_libgstwrapper():
@@ -317,14 +314,14 @@ class GstVideoOutputRecorder(VideoOutputBase):
         height: int,
         dst_fps: int,
         color_format: str = "NV12",
-        recording_manager: Optional[VideoRecordingManager] = None,
+        output_file_path: Optional[str] = None,
     ):
         super().__init__(name="GstVideoOutputRecorder")
         self._width = width
         self._height = height
         self._dst_fps = dst_fps
         self._color_format = color_format
-        self._recording_manager = recording_manager
+        self._output_file_path = output_file_path
 
         self._lib = None
         self._current_file_path: Optional[str] = None
@@ -353,17 +350,15 @@ class GstVideoOutputRecorder(VideoOutputBase):
         self.logger.info("GstVideoOutputRecorder backend initialized")
 
         # Determine output file path
-        if self._recording_manager:
+        if self._output_file_path:
+            self._current_file_path = self._output_file_path
             self.logger.info(
-                "Using video recording manager. Preparing new recording file"
-            )
-            self._current_file_path = (
-                self._recording_manager.prepare_new_recording()
+                f"Using provided output file path: {self._current_file_path}"
             )
         else:
             self._current_file_path = "test-record.mp4"
             self.logger.info(
-                "No video recording manager. Using test file {0}".format(
+                "No output file path provided. Using test file {0}".format(
                     self._current_file_path,
                 ),
             )
@@ -404,93 +399,30 @@ class GstVideoOutputRecorder(VideoOutputBase):
         """
         return self._current_file_path
 
-    def get_storage_info(self) -> Optional[dict]:
-        """Get storage information if recording manager is available.
-
-        Returns:
-            Optional[dict]: Storage information or None if no recording manager
-        """
-        if self._recording_manager:
-            return self._recording_manager.get_storage_info()
-        return None
-
-    def start_new_recording_session(self) -> str:
-        """Start a new recording session with a new file.
-
-        Returns:
-            str: Path to the new recording file
-
-        Raises:
-            RuntimeError: If recording manager is not available or failed to
-            create new file
-        """
-        if not self._recording_manager:
-            raise RuntimeError("Recording manager not available")
-
-        # Finalize current recording if any
-        if self._lib is not None:
-            self._lib.gstshim_finalize()
-
-        # Prepare new recording file
-        new_file_path = self._recording_manager.prepare_new_recording()
-        self._current_file_path = new_file_path
-
-        # Initialize new pipeline
-        rc = self._lib.gstshim_init(
-            self._current_file_path.encode("utf-8"),
-            self._width,
-            self._height,
-            self._color_format.encode("utf-8"),
-        )
-        if rc != 0:
-            raise RuntimeError("Failed to initialize new recording pipeline")
-
-        self.logger.info(f"Started new recording session: {new_file_path}")
-        return new_file_path
-
 
 def create_video_recorder(
     width: int,
     height: int,
     dst_fps: int,
     color_format: str = "NV12",
-    recording_config: Optional[dict] = None,
+    output_file_path: Optional[str] = None,
 ) -> GstVideoOutputRecorder:
-    """Create a video recorder with optional circular recording support.
+    """Create a video recorder.
 
     Args:
         width: Video width
         height: Video height
         dst_fps: Destination FPS
         color_format: Color format (default: "NV12")
-        recording_config: Recording configuration dict with keys:
-            - enabled: bool - Enable recording
-            - output_directory: str - Output directory
-            - max_storage_size_mb: int - Max storage size in MB
-            - file_name_prefix: str - File name prefix
+        output_file_path: Path to output video file (optional)
 
     Returns:
         GstVideoOutputRecorder: Configured video recorder
     """
-    recording_manager = None
-
-    if recording_config and recording_config.get("enabled", False):
-        recording_manager = VideoRecordingManager(
-            output_directory=recording_config.get(
-                "output_directory", "/var/lib/gdc-optical-sensors/recordings"
-            ),
-            max_storage_size_mb=recording_config.get(
-                "max_storage_size_mb", 1024
-            ),
-            file_name_prefix=recording_config.get(
-                "file_name_prefix", "recording"
-            ),
-        )
-
     return GstVideoOutputRecorder(
         width=width,
         height=height,
         dst_fps=dst_fps,
         color_format=color_format,
-        recording_manager=recording_manager,
+        output_file_path=output_file_path,
     )

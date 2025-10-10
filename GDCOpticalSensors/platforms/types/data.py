@@ -40,6 +40,16 @@ class OpticalFlowStreamData:
 
 
 @dataclasses.dataclass
+class OpticalFlowMetricsData:
+    time_usec: int
+    roll_vector: float
+    pitch_vector: float
+    flow_points: np.ndarray
+    flow_vectors_x: np.ndarray
+    flow_vectors_y: np.ndarray
+
+
+@dataclasses.dataclass
 class RangefinderData:
     time_usec: int
     sensor_id: int
@@ -51,3 +61,40 @@ class RangefinderData:
     sensor_type: int = 0
     quality: Optional[int] = None
     source: Optional[str] = None
+
+
+@dataclasses.dataclass
+class IMUData:
+    time_usec: int
+    sensor_id: int
+    accel_x: float
+    accel_y: float
+    accel_z: float
+    gyro_x: float
+    gyro_y: float
+    gyro_z: float
+    mag_x: float
+    mag_y: float
+    mag_z: float
+    temperature: float
+
+
+@dataclasses.dataclass
+class GPSData:
+    time_usec: int
+    sensor_id: int
+    lat: float
+    lon: float
+    alt: float
+    satellites_visible: int
+    fix_type: int
+    eph: float
+
+
+@dataclasses.dataclass
+class PressureData:
+    time_usec: int
+    sensor_id: int
+    press_abs: float
+    press_diff: float
+    temperature: float

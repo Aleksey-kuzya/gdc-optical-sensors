@@ -4,17 +4,18 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "GDCOpticalSensors"
-version = "0.14.7"
+version = "0.14.8"
 dependencies = [
     "aiofiles",
     "pydantic",
     "numpy<2", # as it needed by python3-opencv
     "pymavlink",
-    "pyserial"
+    "pyserial",
+    "msgpack==1.1.2"
 ]
 
 [project.scripts]
-gdc-optical-flow-sensor = "GDCOpticalSensors.utils.optical_flow:Sib5xOpticalFlowLauncher.start"
+gdc-optical-flow-sensor = "GDCOpticalSensors.launcher.optical_flow:Sib5xOpticalFlowLauncher.start"
 
 # Linters options
 [project.optional-dependencies]

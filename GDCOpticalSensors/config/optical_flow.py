@@ -30,7 +30,6 @@ class VideoRecordingConfig(BaseModel):
     enabled: bool = True
     output_directory: str = "/media/gdc-optical-sensors/data"
     max_storage_size_mb: int = 30  # Maximum storage size in MB
-    file_name_prefix: str = "recording"
     color_format: str = "NV12"
 
 

@@ -14,7 +14,13 @@ from GDCOpticalSensors.core.base.mavlink import (
 )
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
-from GDCOpticalSensors.platforms.types.data import CommandType, RangefinderData
+from GDCOpticalSensors.platforms.types.data import (
+    CommandType,
+    GPSData,
+    IMUData,
+    PressureData,
+    RangefinderData,
+)
 from GDCOpticalSensors.platforms.lidar.switcher import RangefinderFusionController
 
 
@@ -60,6 +66,24 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             ("HEARTBEAT", mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT),
             10,
             self._handler_heartbeat_callback,
+        )
+        self.add_mav_reader_callback(
+            ("RAW_IMU", mavutil.mavlink.MAVLINK_MSG_ID_RAW_IMU),
+            150,
+            self._handler_imu_callback,
+        )
+        self.add_mav_reader_callback(
+            ("GPS_RAW_INT", mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT),
+            150,
+            self._handler_gps_callback,
+        )
+        self.add_mav_reader_callback(
+            (
+                "SCALED_PRESSURE",
+                mavutil.mavlink.MAVLINK_MSG_ID_SCALED_PRESSURE,
+            ),
+            150,
+            self._handler_pressure_callback,
         )
         self.add_callback(
             "mailbox",
@@ -280,3 +304,49 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 e, data.time_usec, data.time_usec // 1000, data.distance_cm,
                 data.min_distance_cm, data.max_distance_cm
             )
+
+    @MavLinkEntry.callback(5.0, False)
+    def _handler_imu_callback(self, msg):
+        """Handler IMU message from flight controller."""
+        data = IMUData(
+            time_usec=time.perf_counter_ns(),
+            sensor_id=msg.id,
+            accel_x=msg.xacc,
+            accel_y=msg.yacc,
+            accel_z=msg.zacc,
+            gyro_x=msg.xgyro,
+            gyro_y=msg.ygyro,
+            gyro_z=msg.zgyro,
+            mag_x=msg.xmag,
+            mag_y=msg.ymag,
+            mag_z=msg.zmag,
+            temperature=msg.temperature,
+        )
+        self._mailbox.put_output(Message("imu_raw", data))
+
+    @MavLinkEntry.callback(5.0, False)
+    def _handler_gps_callback(self, msg):
+        """Handler stats message from flight controller."""
+        data = GPSData(
+            time_usec=time.perf_counter_ns(),
+            sensor_id=msg.id,
+            lat=msg.lat,
+            lon=msg.lon,
+            alt=msg.alt,
+            satellites_visible=msg.satellites_visible,
+            fix_type=msg.fix_type,
+            eph=msg.eph,
+        )
+        self._mailbox.put_output(Message("gps_raw", data))
+
+    @MavLinkEntry.callback(5.0, False)
+    def _handler_pressure_callback(self, msg):
+        """Handler stats message from flight controller."""
+        data = PressureData(
+            time_usec=time.perf_counter_ns(),
+            sensor_id=msg.id,
+            press_abs=msg.press_abs,
+            press_diff=msg.press_diff,
+            temperature=msg.temperature,
+        )
+        self._mailbox.put_output(Message("pressure_raw", data))

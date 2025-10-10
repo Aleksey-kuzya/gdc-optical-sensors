@@ -22,15 +22,18 @@ from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
 from GDCOpticalSensors.platforms.types.data import (
     CommandType,
     OpticalFlowData,
+    OpticalFlowMetricsData,
     OpticalFlowStreamData,
 )
 from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoInputV4l2 as VideoInput,
 )
 from GDCOpticalSensors.utils.debugger import (
+    Sib5xStatsMiner,
     Sib5xVideoRecorder,
     Sib5xVideoStream,
 )
+from GDCOpticalSensors.utils.session_manager import SessionDirectoryManager
 
 
 def optical_flow_loop(
@@ -127,6 +130,7 @@ def optical_flow_loop(
             roll_vector = of.get_roll_vector() * fps / (width / 2)
             pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
+            # data for FC
             data = OpticalFlowData(
                 time_usec=0,
                 sensor_id=0,
@@ -142,6 +146,21 @@ def optical_flow_loop(
             )
             mailbox.put_output(msg)
 
+            # data for Stats miner
+            msg = Message(
+                "optical_flow_metrics",
+                OpticalFlowMetricsData(
+                    time_usec=optical_flow_received_timestamp,
+                    roll_vector=roll_vector,
+                    pitch_vector=pitch_vector,
+                    flow_points=flow_points,
+                    flow_vectors_x=flow_vectors_x,
+                    flow_vectors_y=flow_vectors_y,
+                ),
+            )
+            mailbox.put_output(msg)
+
+            # data for video stream
             if config.video_output_enable:
                 msg = Message(
                     "optical_flow_stream",
@@ -193,6 +212,33 @@ class Sib5xOpticalFlowLauncher:
     def main(cls):
         logger = get_logger("Launcher")
         logger.info("Optical Flow service starting...")
+
+        # Load configuration
+        config = OpticalFlowSyncConfigManager.load().kernel
+
+        # Create session directory manager
+        session_manager = None
+        if config.video_recording.enabled:
+            session_manager = SessionDirectoryManager(
+                base_directory=config.video_recording.output_directory,
+                max_storage_size_mb=config.video_recording.max_storage_size_mb,
+            )
+            logger.info(
+                "Session directory created: {0}".format(
+                    session_manager.get_session_info()
+                )
+            )
+
+        # Start stats miner process with binary data recording
+        process_stats_miner = Process(
+            Sib5xStatsMiner.loop,
+            "stats-miner-process",
+            mailbox_timeout=1.0,
+        )
+        process_stats_miner.start()
+        if not process_stats_miner.wait_is_started():
+            logger.warning("Stats miner process not started")
+            process_stats_miner = None
 
         # Start video stream loop
         process_video_stream = Process(
@@ -261,6 +307,8 @@ class Sib5xOpticalFlowLauncher:
         mail = MailServiceThread()
 
         # Configure and start mail service
+        if process_stats_miner is not None:
+            mail.register_mailbox(process_stats_miner.get_mailbox())
         if process_video_stream is not None:
             mail.register_mailbox(process_video_stream.get_mailbox())
         if process_video_record is not None:
@@ -270,6 +318,27 @@ class Sib5xOpticalFlowLauncher:
         mail.register_mailbox(process_of_upixel.get_mailbox())
         mail.register_mailbox(process_lidar2000.get_mailbox())
 
+        if process_stats_miner is not None:
+            mail.subscribe(
+                process_stats_miner.get_mailbox(),
+                "imu_raw",
+            )
+            mail.subscribe(
+                process_stats_miner.get_mailbox(),
+                "gps_raw",
+            )
+            mail.subscribe(
+                process_stats_miner.get_mailbox(),
+                "pressure_raw",
+            )
+            mail.subscribe(
+                process_stats_miner.get_mailbox(),
+                "optical_flow_metrics",
+            )
+            mail.subscribe(
+                process_stats_miner.get_mailbox(),
+                "optical_flow",
+            )
         if process_video_stream is not None:
             mail.subscribe(
                 process_video_stream.get_mailbox(),
@@ -330,6 +399,12 @@ class Sib5xOpticalFlowLauncher:
             process_video_stream.stop()
             if process_video_stream.is_alive():
                 process_video_stream.join(1)
+
+        # Stop stats miner process
+        if process_stats_miner is not None:
+            process_stats_miner.stop()
+            if process_stats_miner.is_alive():
+                process_stats_miner.join(1)
 
         logger.info("OpticalFlow sensor service stopped")
 

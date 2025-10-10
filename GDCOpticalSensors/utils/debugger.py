@@ -7,10 +7,19 @@ import numpy as np
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.platforms.types.data import (
+    GPSData,
+    IMUData,
+    OpticalFlowData,
+    OpticalFlowMetricsData,
+    PressureData,
+)
 from GDCOpticalSensors.platforms.video.gst import create_video_recorder
 from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoOutputShmem as VideoOutput,
 )
+from GDCOpticalSensors.utils.dlogger_writer import MessagePackDataWriter
+from GDCOpticalSensors.utils.session_manager import SessionDirectoryManager
 
 
 def draw_optical_flow_vectors(
@@ -209,12 +218,18 @@ class Sib5xVideoRecorder:
         height = config.kernel.video_input.height
         fps = config.kernel.video_input.dst_fps
 
+        # Try to get video file path from session info
+        session_info = SessionDirectoryManager.get_current_session_info(
+            config.kernel.video_recording.output_directory
+        )
+        video_file_path = session_info.get("video_path")
+
         video_recorder = create_video_recorder(
             width=width,
             height=height,
             dst_fps=fps,
             color_format=config.kernel.video_recording.color_format,
-            recording_config=dict(config.kernel.video_recording),
+            output_file_path=video_file_path,
         )
         video_recorder.open()
 
@@ -245,3 +260,104 @@ class Sib5xVideoRecorder:
         video_recorder.close()
 
         logger.info("Sib5xVideoRecorder stopped")
+
+
+class Sib5xStatsMiner:
+    """Stats miner with binary data recording."""
+
+    @classmethod
+    def loop(
+        cls,
+        start_event: mp.Event,
+        stop_event: mp.Event,
+        mailbox: MailBox,
+    ):
+        """Loop for debugger with binary data recording.
+
+        Args:
+            start_event: Start event.
+            stop_event: Stop event.
+            mailbox: Mailbox for receiving data.
+        """
+        logger = get_logger("Sib5xStatsMiner")
+        logger.info("Sib5xStatsMiner started")
+
+        # Try to get log file path from session info
+        config = OpticalFlowSyncConfigManager.load()
+        session_info = SessionDirectoryManager.get_current_session_info(
+            config.kernel.video_recording.output_directory
+        )
+        output_file = session_info.get("log_path", "sensor_data.msgpack")
+        # Initialize MessagePack data writer if output file is specified
+        data_writer = None
+        if output_file:
+            try:
+                data_writer = MessagePackDataWriter(
+                    output_file=output_file,
+                    buffer_size=1000,
+                    sync_tolerance_ms=50,
+                    write_interval_s=1.0,
+                )
+                data_writer.start()
+                logger.info(f"MessagePack data writer started: {output_file}")
+            except Exception as e:
+                logger.error(f"Failed to start MessagePack data writer: {e}")
+                data_writer = None
+
+        start_event.set()
+
+        try:
+            while not stop_event.is_set():
+                msg = mailbox.get_input_wait()
+                if msg is None:
+                    logger.error("Data is None")
+                    continue
+
+                data = msg.get_data()
+                msg_type = msg.get_type()
+
+                # Process data and send to MessagePack writer
+                if data_writer:
+                    try:
+                        if msg_type == "imu_raw" and isinstance(data, IMUData):
+                            data_writer.add_imu_data(data)
+                        elif msg_type == "gps_raw" and isinstance(
+                            data, GPSData
+                        ):
+                            data_writer.add_gps_data(data)
+                        elif msg_type == "pressure_raw" and isinstance(
+                            data, PressureData
+                        ):
+                            data_writer.add_pressure_data(data)
+                        elif msg_type == "optical_flow_metrics" and isinstance(
+                            data, OpticalFlowMetricsData
+                        ):
+                            data_writer.add_optical_flow_data(data)
+                        elif msg_type == "optical_flow" and isinstance(
+                            data, OpticalFlowData
+                        ):
+                            data_writer.add_optical_flow_data_upixel(data)
+                    except Exception as e:
+                        logger.error(
+                            f"Error adding data to MessagePack writer: {e}"
+                        )
+        except KeyboardInterrupt:
+            logger.info("Sib5xStatsMiner stopping...: KeyboardInterrupt")
+        except Exception as e:
+            logger.error(f"Sib5xStatsMiner stopping...: {e}")
+
+        # Stop MessagePack writer
+        if data_writer:
+            try:
+                data_writer.stop()
+                stats = data_writer.get_statistics()
+                logger.info(
+                    f"MessagePack data writer stopped. Statistics: {stats}"
+                )
+            except Exception as e:
+                logger.error(f"Error stopping MessagePack data writer: {e}")
+
+        stop_event.set()
+        start_event.clear()
+
+        logger.info("Sib5xStatsMiner stopped")
