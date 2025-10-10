@@ -2,7 +2,7 @@
 PyMavLinkEntry - MAVLink-specific implementation with pymavlink library.
 """
 
-from typing import Any, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from pymavlink import mavutil
 
@@ -112,15 +112,18 @@ class PyMavLinkEntry(MavLinkEntry):
         self,
         blocking: bool,
         timeout: float,
-    ) -> Tuple[Any, int]:
+        masks: Optional[List[str]] = None,
+    ) -> Tuple[Any, str]:
         """Receive MAV message.
 
         Args:
             blocking: Blocking mode
             timeout: Timeout in seconds
         """
-        msg = self._conn.recv_match(blocking=blocking, timeout=timeout)
-        return (msg, msg.id) if msg else (None, None)
+        msg = self._conn.recv_match(
+            type=masks, blocking=blocking, timeout=timeout
+        )
+        return (msg, msg.msgname) if msg else (None, None)
 
     def _request_mav_message_impl(self, message_id: int, rate_hz: int):
         """Request MAV message.
@@ -130,7 +133,7 @@ class PyMavLinkEntry(MavLinkEntry):
             period_us: Period in microseconds
         """
         period_us = int((1 / rate_hz) * 1e6)
-        if not self._conn.mav.command_long_send(
+        self._conn.mav.command_long_send(
             self._conn.target_system,
             self._conn.target_component,
             mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
@@ -142,12 +145,4 @@ class PyMavLinkEntry(MavLinkEntry):
             0,
             0,
             0,
-        ):
-            # fallback to data stream
-            self._conn.mav.request_data_stream_send(
-                self._conn.target_system,
-                self._conn.target_component,
-                mavutil.mavlink.MAV_DATA_STREAM_ALL,
-                rate_hz,
-                1,
-            )
+        )

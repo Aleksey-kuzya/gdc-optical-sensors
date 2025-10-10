@@ -4,9 +4,10 @@ MavLinkEntry - Abstract base class for MavLink implementations.
 
 from abc import abstractmethod
 from dataclasses import dataclass
+import functools
 import multiprocessing as mp
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from GDCOpticalSensors.core.base.mail import MailBox
 from GDCOpticalSensors.core.logger import get_logger
@@ -20,12 +21,14 @@ class MavLinkEntry:
         callback: Callable
         rate_hz: int = None
         period_tics: int = None
+        id: int = None
+        name: str = None
 
     def __init__(
         self,
         name: str,
         heartbeat_wait: bool = False,
-        mav_reader_freq_hz: float = 100,
+        mav_reader_freq_hz: float = 500,
         callback_freq_hz: float = 300,
     ):
         """Initialize base MavLink entry.
@@ -87,7 +90,7 @@ class MavLinkEntry:
 
     def add_mav_reader_callback(
         self,
-        message_id: int,
+        message_descr: Tuple[str, int],
         rate_hz: int,
         callback: Optional[Callable],
     ):
@@ -105,6 +108,7 @@ class MavLinkEntry:
             raise RuntimeError(
                 "Connection not established. Call open() first."
             )
+        message_name, message_id = message_descr
 
         # try to set message interval
         self._request_mav_message_impl(
@@ -115,11 +119,15 @@ class MavLinkEntry:
         descr = MavLinkEntry.CallbackDescription(
             callback=callback,
             rate_hz=rate_hz,
+            id=message_id,
+            name=message_name,
         )
-        self._mav_reader_callback[message_id] = descr
+        self._mav_reader_callback[message_name] = descr
         self.logger.info(
             "Reader callback for message "
-            "with id {0} with rate {1} Hz added".format(message_id, rate_hz),
+            "with id {0} with rate {1} Hz added".format(
+                (message_name, message_id), rate_hz
+            ),
         )
 
     def is_connected(self) -> bool:
@@ -223,14 +231,14 @@ class MavLinkEntry:
         )
 
         while not self._stop_event.is_set():
-            for _, descr in self._callback.items():
+            for callback_name, descr in self._callback.items():
                 if tic % descr.period_tics == 0 and tic > 0:
                     try:
                         descr.callback()
                     except Exception as e:
                         self.logger.fatal(
                             "Error in callback {0}: {1}".format(
-                                name,
+                                callback_name,
                                 e,
                             ),
                         )
@@ -295,22 +303,26 @@ class MavLinkEntry:
             RuntimeError: If connection is not opened
             Exception: If error in mav reader callback
         """
-        while not self._stop_event.is_set():
-            match, id = self._receive_mav_message_impl(
-                blocking=True, timeout=0.5
-            )
-            if match and id is not None:
-                if id in self._mav_reader_callback:
-                    try:
-                        self._mav_reader_callback[id].callback(match)
-                    except Exception as e:
-                        self.logger.fatal(
-                            "Error in mav reader callback {0}: {1}".format(
-                                id,
-                                e,
-                            ),
+        match_names = []
+        for _, descr in self._mav_reader_callback.items():
+            print(f"Reader callback: {descr.name}, {descr.id}")
+            match_names.append(descr.name)
+        try:
+            while not self._stop_event.is_set():
+                match, id = self._receive_mav_message_impl(
+                    blocking=True,
+                    timeout=0.5,
+                    masks=match_names,
+                )
+                if match and id is not None:
+                    if match.msgname in self._mav_reader_callback:
+                        self._mav_reader_callback[match.msgname].callback(
+                            match,
                         )
-                        break
+        except Exception as e:
+            self.logger.fatal(
+                "Error in mav reader loop: {0}".format(e),
+            )
 
         self._stop_event.set()
 
@@ -374,12 +386,14 @@ class MavLinkEntry:
         self,
         blocking: bool,
         timeout: float,
+        masks: Optional[List[str]] = None,
     ) -> Tuple[Any, int]:
         """Receive MAV message.
 
         Args:
             blocking: Blocking mode
             timeout: Timeout in seconds
+            masks: Masks to filter messages
 
         Returns:
             Tuple[Any, int]: Tuple containing the message and the message id
@@ -389,14 +403,12 @@ class MavLinkEntry:
         )
 
     @abstractmethod
-    def _request_mav_message_impl(
-        self, message_id: int, rate_hz: int
-    ) -> Tuple[Any, int]:
+    def _request_mav_message_impl(self, message_id: int, rate_hz: int):
         """Request MAV message.
 
         Args:
             message_id: Message ID
-            period_us: Period in microseconds
+            rate_hz: Rate in Hz
         """
         raise NotImplementedError(
             "Subclasses must implement _request_mav_message_impl",
@@ -410,6 +422,64 @@ class MavLinkEntry:
             True if heartbeat received, False if timeout
         """
         raise NotImplementedError("Subclasses must implement _wait_heartbeat")
+
+    @staticmethod
+    def callback(perf_period_s: float = 10.0, perf_enabled: bool = False):
+        """
+        Decorator for profiling FPS functions.
+
+        Args:
+            name: Profiler name
+            period_s: Period in seconds for output statistics
+            enabled: Whether profiling is enabled (default: None)
+        """
+
+        def decorator(func: Callable) -> Callable:
+            # Use global setting if enabled is None
+            profiling_enabled = perf_enabled
+
+            # If profiling is disabled, return the original function
+            if not profiling_enabled:
+                return func
+
+            # Profiler state
+            state = {
+                "last_time_s": None,
+                "it": 0,
+                "period_s": perf_period_s,
+                "name": func.__name__,
+            }
+
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                # Update statistics
+                time_s = time.time()
+                state["it"] += 1
+
+                if state["last_time_s"] is None:
+                    state["last_time_s"] = time_s
+                    return func(*args, **kwargs)
+
+                dt = time_s - state["last_time_s"]
+                if dt < state["period_s"]:
+                    return func(*args, **kwargs)
+
+                # Calculate FPS
+                fps = state["it"] / dt
+                state["last_time_s"] = time_s
+                state["it"] = 0
+
+                # Output statistics (try to find logger in self)
+                if args and hasattr(args[0], "logger"):
+                    args[0].logger.info(
+                        "{0}. FPS: {1:.1f}".format(state["name"], fps),
+                    )
+
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        return decorator
 
 
 class ThreadingMavLinkEntry(MavLinkEntry):

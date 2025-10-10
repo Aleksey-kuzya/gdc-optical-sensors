@@ -5,7 +5,7 @@ Tests for MavLinkEntry module with dependency injection in child classes.
 import multiprocessing as mp
 import threading
 import time
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -87,7 +87,12 @@ class TestMavLinkEntry(MavLinkEntry):
         """Mock wait heartbeat."""
         return True
 
-    def _receive_mav_message_impl(self, blocking: bool, timeout: float):
+    def _receive_mav_message_impl(
+        self,
+        blocking: bool,
+        timeout: float,
+        masks: Optional[List[str]] = None,
+    ) -> Tuple[Any, int]:
         """Mock receive MAV message."""
         return None, None
 
@@ -152,7 +157,12 @@ class TestPyMavLinkEntry(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Get mock MAVLink constants for tests."""
         return self._mavlink_constants
 
-    def _receive_mav_message_impl(self, blocking: bool, timeout: float):
+    def _receive_mav_message_impl(
+        self,
+        blocking: bool,
+        timeout: float,
+        masks: Optional[List[str]] = None,
+    ) -> Tuple[Any, int]:
         """Mock receive MAV message."""
         return None, None
 
@@ -359,7 +369,7 @@ class TestMavLinkEntryCallbacks:
         entry._is_connected = Mock(return_value=False)
 
         with pytest.raises(RuntimeError, match="Connection not established"):
-            entry.add_mav_reader_callback(1, 10, Mock())
+            entry.add_mav_reader_callback(("HEARTBEAT", 1), 10, Mock())
 
     def test_add_mav_reader_callback_connected(self):
         """Test adding MAV reader callback when connected."""
@@ -368,13 +378,15 @@ class TestMavLinkEntryCallbacks:
         entry._request_mav_message_impl = Mock()
         callback_func = Mock()
 
-        entry.add_mav_reader_callback(1, 10, callback_func)
+        entry.add_mav_reader_callback(("HEARTBEAT", 1), 10, callback_func)
 
         entry._request_mav_message_impl.assert_called_once_with(1, 10)
-        assert 1 in entry._mav_reader_callback
-        descr = entry._mav_reader_callback[1]
+        assert "HEARTBEAT" in entry._mav_reader_callback
+        descr = entry._mav_reader_callback["HEARTBEAT"]
         assert descr.callback == callback_func
         assert descr.rate_hz == 10
+        assert descr.id == 1
+        assert descr.name == "HEARTBEAT"
 
 
 class TestMavLinkEntrySleeper:
@@ -566,7 +578,9 @@ class TestThreadingMavLinkEntryImpl(ThreadingMavLinkEntry):
         """Mock wait heartbeat."""
         return True
 
-    def _receive_mav_message_impl(self, blocking: bool, timeout: float):
+    def _receive_mav_message_impl(
+        self, blocking: bool, timeout: float, masks: Optional[List[str]] = None
+    ):
         """Mock receive MAV message."""
         return None, None
 
@@ -595,8 +609,10 @@ class TestThreadingMavLinkEntry:
     def test_start_entry_impl_with_mav_reader_callback(self):
         """Test _start_entry_impl with MAV reader callback."""
         entry = TestThreadingMavLinkEntryImpl(name="test_drone")
-        entry._mav_reader_callback[1] = MavLinkEntry.CallbackDescription(
-            callback=Mock(), rate_hz=10
+        entry._mav_reader_callback["HEARTBEAT"] = (
+            MavLinkEntry.CallbackDescription(
+                callback=Mock(), rate_hz=10, id=1, name="HEARTBEAT"
+            )
         )
         mailbox = MailBox("test_mailbox")
         stop_event = Mock()
@@ -790,14 +806,17 @@ class TestPyMavLinkEntryIntegration:
 
         # Mock message
         mock_message = Mock()
+        mock_message.msgname = "HEARTBEAT"
         entry._receive_mav_message_impl = Mock(
             side_effect=[(mock_message, 1), (None, None), (None, None)]
         )
 
         # Add callback
         callback_func = Mock()
-        entry._mav_reader_callback[1] = MavLinkEntry.CallbackDescription(
-            callback=callback_func, rate_hz=10
+        entry._mav_reader_callback["HEARTBEAT"] = (
+            MavLinkEntry.CallbackDescription(
+                callback=callback_func, rate_hz=10, id=1, name="HEARTBEAT"
+            )
         )
 
         entry._mav_reader_loop()
@@ -816,12 +835,15 @@ class TestPyMavLinkEntryIntegration:
 
         # Mock message
         mock_message = Mock()
+        mock_message.msgname = "HEARTBEAT"
         entry._receive_mav_message_impl = Mock(return_value=(mock_message, 1))
 
         # Add callback that raises exception
         callback_func = Mock(side_effect=Exception("Callback error"))
-        entry._mav_reader_callback[1] = MavLinkEntry.CallbackDescription(
-            callback=callback_func, rate_hz=10
+        entry._mav_reader_callback["HEARTBEAT"] = (
+            MavLinkEntry.CallbackDescription(
+                callback=callback_func, rate_hz=10, id=1, name="HEARTBEAT"
+            )
         )
 
         entry._mav_reader_loop()
@@ -848,25 +870,3 @@ class TestPyMavLinkEntryIntegration:
             entry._request_mav_message_impl(1, 10)
 
             entry._conn.mav.command_long_send.assert_called_once()
-
-    def test_pymavlink_entry_request_mav_message_impl_fallback(self):
-        """Test _request_mav_message_impl with fallback to data stream."""
-        entry = TestPyMavLinkEntry(
-            name="test_drone", url="udp:localhost:14550"
-        )
-        entry._conn = Mock()
-        entry._conn.target_system = 1
-        entry._conn.target_component = 1
-        entry._conn.mav = Mock()
-        entry._conn.mav.command_long_send = Mock(return_value=False)
-        entry._conn.mav.request_data_stream_send = Mock()
-
-        with patch(
-            "GDCOpticalSensors.platforms.mav.pymavlink.mavutil"
-        ) as mock_mavutil:
-            mock_mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL = 511
-            mock_mavutil.mavlink.MAV_DATA_STREAM_ALL = 0
-
-            entry._request_mav_message_impl(1, 10)
-
-            entry._conn.mav.request_data_stream_send.assert_called_once()

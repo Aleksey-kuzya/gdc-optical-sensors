@@ -3,10 +3,14 @@ MavLinkOpticalFlow - MAVLink implementation for optical flow sensor.
 """
 
 from typing import Any, Dict
+
 from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
-from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
+from GDCOpticalSensors.core.base.mavlink import (
+    MavLinkEntry,
+    ThreadingMavLinkEntry,
+)
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import (
@@ -39,7 +43,6 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._gpio_chip = None
         self._gpio_line = None
         self._gpio_enabled = False
-
 
     def open(self):
         super().open()
@@ -93,14 +96,14 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
 
         # Mavlink reader callbacks
         self.add_mav_reader_callback(
-            mavutil.mavlink.MAVLINK_MSG_ID_OPTICAL_FLOW,
+            ("OPTICAL_FLOW", mavutil.mavlink.MAVLINK_MSG_ID_OPTICAL_FLOW),
             80,
             self._optical_flow_read_callback,
         )
         self.add_mav_reader_callback(
             # Sensor use zero id instead of
             # mavutil.mavlink.MAVLINK_MSG_ID_DISTANCE_SENSOR,
-            0,
+            ("DISTANCE_SENSOR", 0),
             80,
             self._rangefinder_read_callback,
         )
@@ -126,6 +129,7 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Get configuration for optical flow sensor."""
         return OpticalFlowSyncConfigManager.load().of
 
+    @MavLinkEntry.callback()
     def _optical_flow_read_callback(
         self,
         message: mavutil.mavlink.MAVLink_message,
@@ -146,6 +150,7 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
         )
         self._mailbox.put_output(Message(type="optical_flow", data=data))
 
+    @MavLinkEntry.callback()
     def _rangefinder_read_callback(
         self,
         message: mavutil.mavlink.MAVLink_message,

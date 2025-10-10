@@ -8,7 +8,10 @@ from typing import Any, Dict
 from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
-from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
+from GDCOpticalSensors.core.base.mavlink import (
+    MavLinkEntry,
+    ThreadingMavLinkEntry,
+)
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import CommandType, RangefinderData
@@ -36,14 +39,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._armed: bool = False
 
         self._config = OpticalFlowSyncConfigManager.load()
-        
+
         # Контроллер fusion дальномеров (short/long)
         self._rangefinder_controller = RangefinderFusionController(self._config)
 
     def open(self):
         """Open the connection to the flight controller."""
         super().open()
-        
+
         # Инициализация контроллера дальномеров (GPIO one-shot)
         self._rangefinder_controller.open()
 
@@ -54,7 +57,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             self._send_heartbeat_callback,
         )
         self.add_mav_reader_callback(
-            mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT,
+            ("HEARTBEAT", mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT),
             10,
             self._handler_heartbeat_callback,
         )
@@ -79,6 +82,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Get configuration for flight controller."""
         return OpticalFlowSyncConfigManager.load().fc
 
+    @MavLinkEntry.callback(5.0)
     def _send_heartbeat_callback(self):
         """Send heartbeat to flight controller."""
         self._conn.mav.heartbeat_send(
@@ -89,6 +93,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             mavutil.mavlink.MAV_STATE_ACTIVE,
         )
 
+    @MavLinkEntry.callback(5.0)
     def _check_fc_online(self):
         """Check if flight controller is online."""
         is_online = self._fc_online_last_time_s is not None
@@ -101,6 +106,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             status = "online" if is_online else "offline"
             self.logger.warning("Flight controller is {0}".format(status))
 
+    @MavLinkEntry.callback(5.0)
     def _optical_flow_control_callback(self):
         """Control optical flow."""
         if self._previous_armed != self._armed:
@@ -113,6 +119,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 Message(type="command", data=cmd_type),
             )
 
+    @MavLinkEntry.callback(5.0)
     def _handler_heartbeat_callback(self, msg):
         """Handler heartbeat message from flight controller."""
         valid_id = mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT
@@ -134,6 +141,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                     self.logger.info(f"Vehicle status changed: {status}")
             return
 
+    @MavLinkEntry.callback(5.0)
     def _mailbox_callback(self):
         """Handle mailbox message from flight controller."""
         msg = self._mailbox.get_input_wait()
@@ -146,22 +154,27 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             return
 
         if msg_type in ["optical_flow", "optical_flow_camera"]:
-            msg_to_mavlink = self._conn.mav.optical_flow_encode(
-                time_usec=int(msg.get_timestamp() * 1e3),
-                sensor_id=0,
-                flow_x=int(msg.get_data().flow_x * 100),
-                flow_y=int(msg.get_data().flow_y * 100),
-                flow_comp_m_x=0,
-                flow_comp_m_y=0,
-                ground_distance=0,
-                quality=245,
-            )
-            self._conn.mav.send(msg_to_mavlink)
+            self._process_optical_flow_message(msg)
+
+    @MavLinkEntry.callback(5.0, False)  # Explicitly disabled for this method
+    def _process_optical_flow_message(self, msg):
+        """Process optical flow message."""
+        msg_to_mavlink = self._conn.mav.optical_flow_encode(
+            time_usec=int(msg.get_timestamp() * 1e3),
+            sensor_id=0,
+            flow_x=int(msg.get_data().flow_x * 100),
+            flow_y=int(msg.get_data().flow_y * 100),
+            flow_comp_m_x=0,
+            flow_comp_m_y=0,
+            ground_distance=0,
+            quality=245,
+        )
+        self._conn.mav.send(msg_to_mavlink)
 
     def _handle_rangefinder(self, msg: Message):
         """Обработка сообщений от нескольких дальномеров."""
         candidate = msg.get_data()
-        
+
         # Проверяем, является ли это кортежем (RangefinderData, оригинальное_MAVLink_сообщение)
         # от optical flow устройства
         original_mav_msg = None
@@ -240,16 +253,16 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             time_boot_ms = time_boot_ms_raw & 0xFFFFFFFF
             if time_boot_ms < 0:
                 time_boot_ms = 0
-            
+
             min_distance, max_distance = self._calculate_min_max_distances(data)
             current_distance = max(0, min(65535, int(data.distance_cm)))
-            
+
             # Ограничиваем остальные параметры
             sensor_type = max(0, min(255, int(data.sensor_type)))
             sensor_id = max(0, min(255, int(data.sensor_id)))
             orientation = max(0, min(360, int(data.orientation)))  # MAV_SENSOR_ORIENTATION
             covariance = max(0, min(255, int(data.covariance)))
-            
+
             self._conn.mav.distance_sensor_send(
                 time_boot_ms=time_boot_ms,
                 min_distance=min_distance,
@@ -264,6 +277,6 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             self.logger.error(
                 "Не удалось отправить дальномер: %s. "
                 "Данные: time_usec=%s, time_boot_ms_raw=%s, distance_cm=%s, min=%s, max=%s",
-                e, data.time_usec, data.time_usec // 1000, data.distance_cm, 
+                e, data.time_usec, data.time_usec // 1000, data.distance_cm,
                 data.min_distance_cm, data.max_distance_cm
             )
