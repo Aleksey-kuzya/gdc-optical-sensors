@@ -27,6 +27,7 @@ class OpticalFlow:
         self.pitch_vector = 0.0
 
         self.rev_flow_enabled = True
+        self.dt_features = None
 
         # Переменные для стабильного трекинга features
         self.tracked_features = None  # Текущие отслеживаемые features
@@ -222,13 +223,18 @@ class OpticalFlow:
         # Определяем, нужно ли искать новые features
         if self.tracked_features is None:
             need_new_features = True
-        # elif self.feature_lifetime >= self.max_feature_lifetime:
-        # need_new_features = True
         elif (
             self.feature_lifetime % self.feature_search_interval == 0
             and len(self.tracked_features) < self.min_features_threshold
         ):
-            need_new_features = True
+            if self.dt_features is None:
+                self.dt_features = time.perf_counter()
+                need_new_features = False
+            elif time.perf_counter() - self.dt_features > 2.0:
+                need_new_features = True
+                self.dt_features = None
+            else:
+                need_new_features = False
         else:
             need_new_features = False
 

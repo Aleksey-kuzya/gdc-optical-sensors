@@ -141,7 +141,7 @@ def optical_flow_loop(
                 or len(flow_vectors_y) == 0
             ):
                 # Skip this frame if processing failed or returned empty arrays
-                logger.debug(
+                logger.info(
                     "Optical flow processing failed or "
                     "returned empty results, skipping frame",
                 )

@@ -1,4 +1,4 @@
-gdc-optical-sensors (0.14.10-dev1) unstable; urgency=medium
+gdc-optical-sensors (0.14.11-4) unstable; urgency=medium
 
   * optical flow algorithm has been reworked to be more stable and accurate.
 
