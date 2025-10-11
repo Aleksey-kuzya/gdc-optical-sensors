@@ -1,3 +1,10 @@
+gdc-optical-sensors (0.14.10-dev1) unstable; urgency=medium
+
+  * optical flow algorithm has been reworked to be more stable and accurate.
+
+ -- Letat Uletat <letat@uletat.com>  Fri, 10 Oct 2025 18:00:00 +0300
+
+
 gdc-optical-sensors (0.14.9-dev1) unstable; urgency=medium
 
   * The streaming process has been reworked, and stricter frame synchronization

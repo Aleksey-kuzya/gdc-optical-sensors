@@ -7,6 +7,7 @@ import sys
 import time
 
 import cv2
+import numpy as np
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
 from GDCOpticalSensors.core.base.mail import MailBox, MailServiceThread
@@ -72,7 +73,6 @@ def optical_flow_loop(
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
-            gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
             optical_flow_received_timestamp = time.perf_counter_ns()
 
             # wait commands from FC
@@ -89,9 +89,13 @@ def optical_flow_loop(
                         logger.info("Optical flow resumed")
                         suspended = False
 
-                # if process is not suspended, process the frame
+            # if process is not suspended, process the frame
             if not suspended:
                 gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+                # Ensure proper data type
+                if isinstance(gray, np.ndarray) and gray.dtype != np.uint8:
+                    gray = gray.astype(np.uint8, copy=False)
+
                 gray = of.pre_process(gray)
                 of.process(gray, optical_flow_received_timestamp)
 
@@ -126,6 +130,22 @@ def optical_flow_loop(
                         pitch_vector,
                     ),
                 )
+
+            # Check if optical flow processing was successful
+            if (
+                flow_points is None
+                or flow_vectors_x is None
+                or flow_vectors_y is None
+                or len(flow_points) == 0
+                or len(flow_vectors_x) == 0
+                or len(flow_vectors_y) == 0
+            ):
+                # Skip this frame if processing failed or returned empty arrays
+                logger.debug(
+                    "Optical flow processing failed or "
+                    "returned empty results, skipping frame",
+                )
+                continue
 
             roll_vector = of.get_roll_vector() * fps / (width / 2)
             pitch_vector = of.get_pitch_vector() * fps / (height / 2)
