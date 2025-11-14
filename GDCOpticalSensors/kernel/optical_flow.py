@@ -371,6 +371,10 @@ class OpticalFlow:
     async def wait_started(self, timeout: float = 10.0):
         pass
 
+    def reset_state(self):
+        self.roll_vector = 0.0
+        self.pitch_vector = 0.0
+
     def get_roll_vector(self) -> float:
         return self.roll_vector
 

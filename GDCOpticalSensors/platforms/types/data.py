@@ -1,4 +1,16 @@
 import dataclasses
+from enum import Enum
+
+
+class CommandType(Enum):
+    SUSPEND = 1
+    RESUME = 2
+
+
+@dataclasses.dataclass
+class CommandData:
+    time_usec: int
+    command: str
 
 
 @dataclasses.dataclass

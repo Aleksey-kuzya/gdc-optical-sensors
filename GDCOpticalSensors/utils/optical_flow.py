@@ -19,7 +19,7 @@ from GDCOpticalSensors.platforms.mav.flight_controller import (
     MavLinkFlightController,
 )
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
-from GDCOpticalSensors.platforms.types.data import OpticalFlowData
+from GDCOpticalSensors.platforms.types.data import CommandType, OpticalFlowData
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
 
@@ -56,15 +56,34 @@ def optical_flow_loop(
     debug_period_s = 2
     start_time = time.perf_counter()
 
+    suspended = True
+
     while not stop_event.is_set():
         frame = video.get_frame()
-        gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+
+        # wait commands from FC
+        msg = mailbox.get_input()
+        if msg:
+            msg_type = msg.get_type()
+            if msg_type == "command":
+                command = msg.get_data()
+                if command == CommandType.SUSPEND:
+                    logger.info("Optical flow suspended")
+                    suspended = True
+                    of.reset_state()
+                elif command == CommandType.RESUME:
+                    logger.info("Optical flow resumed")
+                    suspended = False
+
         optical_flow_received_timestamp = time.perf_counter()
 
-        gray = of.pre_process(gray)
+        # if process is not suspended, process the frame
+        if not suspended:
+            gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+            gray = of.pre_process(gray)
+            of.process(gray, optical_flow_received_timestamp)
 
-        of.process(gray, optical_flow_received_timestamp)
-
+        # Prepare OF packet
         roll_vector = of.get_roll_vector() * fps / (width / 2)
         pitch_vector = of.get_pitch_vector() * fps / (height / 2)
 
@@ -153,6 +172,7 @@ class Sib5xOpticalFlowLauncher:
         mail.register_mailbox(process_of_cam.get_mailbox())
         mail.register_mailbox(process_of_upixel.get_mailbox())
 
+        mail.subscribe(process_of_cam.get_mailbox(), "command")
         mail.subscribe(process_fc.get_mailbox(), "rangefinder")
         mail.subscribe(process_fc.get_mailbox(), "optical_flow_camera")
         mail.start()

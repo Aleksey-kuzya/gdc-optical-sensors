@@ -1,6 +1,7 @@
 """
 MavLinkFlightController - MAVLink implementation for flight controller.
 """
+
 import time
 from typing import Any, Dict
 
@@ -8,7 +9,9 @@ from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
 from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
+from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
+from GDCOpticalSensors.platforms.types.data import CommandType
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -28,6 +31,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._fc_online_last_time_s: float = None
         self._fc_online: bool = True
         self._heartbeat_timeout_s: float = 5.0
+        self._previous_armed: bool = False
+        self._armed: bool = False
 
     def open(self):
         """Open the connection to the flight controller."""
@@ -53,6 +58,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             "check_fc_online",
             1,
             self._check_fc_online,
+        )
+        self.add_callback(
+            "optical_flow_control",
+            2,
+            self._optical_flow_control_callback,
         )
 
     @classmethod
@@ -82,11 +92,37 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             status = "online" if is_online else "offline"
             self.logger.warning("Flight controller is {0}".format(status))
 
+    def _optical_flow_control_callback(self):
+        """Control optical flow."""
+        if self._previous_armed != self._armed:
+            self._previous_armed = self._armed
+            if self._armed:
+                cmd_type = CommandType.RESUME
+            else:
+                cmd_type = CommandType.SUSPEND
+            self._mailbox.put_output(
+                Message(type="command", data=cmd_type),
+            )
+
     def _handler_heartbeat_callback(self, msg):
         """Handler heartbeat message from flight controller."""
         valid_id = mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT
         if hasattr(msg, "id") and msg.id == valid_id:
             self._fc_online_last_time_s = time.time()
+
+            # Check is vehicle is armed or disarmed
+            if hasattr(msg, "base_mode"):
+                if msg.base_mode == 209:
+                    armed = True
+                elif msg.base_mode == 81:
+                    armed = False
+                else:
+                    return
+
+                if armed != self._armed:
+                    self._armed = armed
+                    status = "ARMED" if armed else "DISARMED"
+                    self.logger.info(f"Vehicle status changed: {status}")
             return
 
     def _mailbox_callback(self):
