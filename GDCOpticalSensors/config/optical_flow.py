@@ -45,6 +45,42 @@ class MavLinkOFConfig(BaseModel):
     device: Tuple[str, int] = ("/dev/ttyS9", 115200)
 
 
+class RangefinderSelectorConfig(BaseModel):
+    """Алгоритм выбора дальномера."""
+
+    prefer_sensor_ids: list[int] = Field(default_factory=lambda: [10, 0])
+    max_age_ms: int = 500
+    min_quality: int = 0
+
+
+class Lidar2000Config(BaseModel):
+    """Настройки UART лидарного дальномера Lidar2000."""
+
+    enabled: bool = False
+    device: str = "/dev/ttyS7"
+    baudrate: int = 115200
+    timeout: float = 0.5
+    validate_checksum: bool = True
+
+    sensor_id: int = 10
+    sensor_type: int = 0  # MAV_DISTANCE_SENSOR_UNKNOWN
+    min_distance_cm: int = 20
+    max_distance_cm: int = 200000
+    orientation: int = 25  # MAV_SENSOR_ROTATION_PITCH_270 (смотрит вниз)
+    covariance: int = 0
+    signal_quality: int = 255
+    publish_rate_hz: float = 20.0
+
+
+class RangefinderConfig(BaseModel):
+    """Общий конфиг дальномеров."""
+
+    selector: RangefinderSelectorConfig = Field(
+        default_factory=RangefinderSelectorConfig
+    )
+    lidar2000: Lidar2000Config = Field(default_factory=Lidar2000Config)
+
+
 class Config(BaseModel):
     """Optical flow configuration."""
 
@@ -53,6 +89,7 @@ class Config(BaseModel):
     )
     fc: MavLinkFCConfig = Field(default_factory=MavLinkFCConfig)
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
+    rangefinder: RangefinderConfig = Field(default_factory=RangefinderConfig)
 
 
 class OpticalFlowConfigManager(AsyncConfigManager):

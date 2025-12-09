@@ -9,7 +9,10 @@ from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
 from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
-from GDCOpticalSensors.platforms.types.data import OpticalFlowData
+from GDCOpticalSensors.platforms.types.data import (
+    OpticalFlowData,
+    RangefinderData,
+)
 
 
 class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -75,5 +78,28 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
         Args:
             message: Message from rangefinder sensor
         """
-        if message.msgname == "DISTANCE_SENSOR":
-            self._mailbox.put_output(Message("rangefinder", message))
+        if message.msgname != "DISTANCE_SENSOR":
+            return
+
+        sensor_id = getattr(message, "id", getattr(message, "sensor_id", 0))
+        time_usec = getattr(message, "time_usec", None)
+        if time_usec is None and hasattr(message, "time_boot_ms"):
+            time_usec = int(message.time_boot_ms * 1000)
+        if time_usec is None:
+            time_usec = 0
+
+        data = RangefinderData(
+            time_usec=int(time_usec),
+            sensor_id=int(sensor_id),
+            distance_cm=int(getattr(message, "current_distance", 0)),
+            min_distance_cm=int(getattr(message, "min_distance", 0)),
+            max_distance_cm=int(getattr(message, "max_distance", 0)),
+            orientation=int(getattr(message, "orientation", 0)),
+            covariance=int(getattr(message, "covariance", 0)),
+            sensor_type=int(getattr(message, "type", 0)),
+            quality=getattr(message, "signal_quality", None),
+            source="mav_of",
+        )
+        # Сохраняем оригинальное MAVLink сообщение для прямой отправки
+        # Передаём кортеж (RangefinderData, оригинальное_MAVLink_сообщение)
+        self._mailbox.put_output(Message("rangefinder", (data, message)))

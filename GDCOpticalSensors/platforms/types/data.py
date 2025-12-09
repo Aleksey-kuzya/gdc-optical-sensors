@@ -1,5 +1,6 @@
 import dataclasses
 from enum import Enum
+from typing import Optional
 
 
 class CommandType(Enum):
@@ -29,5 +30,11 @@ class OpticalFlowData:
 class RangefinderData:
     time_usec: int
     sensor_id: int
-    distance: float
-    quality: int
+    distance_cm: int
+    min_distance_cm: int
+    max_distance_cm: int
+    orientation: int
+    covariance: int
+    sensor_type: int = 0
+    quality: Optional[int] = None
+    source: Optional[str] = None
