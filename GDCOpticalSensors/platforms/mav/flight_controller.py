@@ -3,7 +3,7 @@ MavLinkFlightController - MAVLink implementation for flight controller.
 """
 
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict
 
 from pymavlink import mavutil
 
@@ -12,87 +12,7 @@ from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import CommandType, RangefinderData
-from GDCOpticalSensors.core.logger import get_logger
-
-
-class RangeSelector:
-    """
-    Выбор актуального дальномера:
-    - если у MAVLink optical flow дальномер distance_cm != 0 -> берём его
-    - если distance_cm == 0 -> берём UART-лидар (если есть валидный)
-    - защита по свежести и качеству всё ещё учитывается.
-    """
-
-    def __init__(
-        self,
-        prefer_sensor_ids: List[int],
-        max_age_s: float,
-        min_quality: int,
-    ):
-        self._max_age_s = max_age_s
-        self._min_quality = min_quality
-        self._last_mav: Tuple[RangefinderData, float] | None = None
-        self._last_uart: Tuple[RangefinderData, float] | None = None
-        self._last_published: Tuple[int, int] | None = None
-        self._prefer_sensor_ids = prefer_sensor_ids or []
-        self.logger = get_logger("RangeSelector")
-        self._log_counter = 0
-
-    def update(
-        self, data: RangefinderData, arrival_ts: float
-    ) -> RangefinderData | None:
-        now = time.perf_counter()
-
-        if data.source == "mav_of":
-            self._last_mav = (data, arrival_ts)
-        else:
-            self._last_uart = (data, arrival_ts)
-
-        selected = self._select(now)
-        if selected is None:
-            return None
-
-        if self._last_published is None or (
-            selected.sensor_id != self._last_published[0]
-            or selected.time_usec != self._last_published[1]
-        ):
-            self._last_published = (selected.sensor_id, selected.time_usec)
-            return selected
-        return None
-
-    def _is_valid(self, item: Tuple[RangefinderData, float], now: float) -> bool:
-        data, ts = item
-        if now - ts > self._max_age_s:
-            return False
-        if data.quality is not None and data.quality < self._min_quality:
-            return False
-        return True
-
-    def _select(self, now: float) -> RangefinderData | None:
-        mav_valid = (
-            self._last_mav if self._last_mav and self._is_valid(self._last_mav, now) else None
-        )
-        uart_valid = (
-            self._last_uart if self._last_uart and self._is_valid(self._last_uart, now) else None
-        )
-
-        # Правило приоритета: ненулевой mav_of, иначе UART
-        self._log_counter += 1
-        should_log = (self._log_counter % 100) == 0
-        
-        if mav_valid and mav_valid[0].distance_cm != 0:
-            if should_log:
-                self.logger.error("distance from mav with distance_cm == {}".format(mav_valid[0].distance_cm))
-            return mav_valid[0]
-        if uart_valid:
-            if should_log:
-                self.logger.error("distance from uart with distance_cm == {}".format(uart_valid[0].distance_cm))
-            return uart_valid[0]
-        if mav_valid:
-            if should_log:
-                self.logger.error("distance from mav with distance_cm == 0")
-            return mav_valid[0]
-        return None
+from GDCOpticalSensors.platforms.lidar.switcher import LidarSwitchController
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -115,20 +35,20 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._previous_armed: bool = False
         self._armed: bool = False
 
-        config = OpticalFlowSyncConfigManager.load()
-        selector_cfg = config.rangefinder.selector
-        self._range_selector = RangeSelector(
-            prefer_sensor_ids=list(selector_cfg.prefer_sensor_ids),
-            max_age_s=selector_cfg.max_age_ms / 1000.0,
-            min_quality=selector_cfg.min_quality,
-        )
+        self._config = OpticalFlowSyncConfigManager.load()
+        
+        # Контроллер переключения лидаров
+        self._lidar_controller = LidarSwitchController(self._config)
         
         # Сохраняем конфиг лидара для использования min/max при отправке
-        self._lidar_config = config.rangefinder.lidar2000
+        self._lidar_config = self._config.rangefinder.lidar2000
 
     def open(self):
         """Open the connection to the flight controller."""
         super().open()
+        
+        # Инициализация контроллера лидаров
+        self._lidar_controller.open()
 
         # Base callbacks
         self.add_callback(
@@ -155,6 +75,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             "optical_flow_control",
             2,
             self._optical_flow_control_callback,
+        )
+        self.add_callback(
+            "lidar_timeout",
+            20,  # 20 Hz - проверка таймаута MAV, опрос UART если нужно
+            self._lidar_timeout_callback,
         )
 
     @classmethod
@@ -217,6 +142,12 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                     self.logger.info(f"Vehicle status changed: {status}")
             return
 
+    def _lidar_timeout_callback(self):
+        """Обработка таймаута MAVLink лидара - переход на UART."""
+        data = self._lidar_controller.handle_mav_timeout()
+        if data:
+            self._send_rangefinder(data)
+
     def _mailbox_callback(self):
         """Handle mailbox message from flight controller."""
         msg = self._mailbox.get_input_wait()
@@ -265,37 +196,13 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             self.logger.warning("Не удалось извлечь RangefinderData из сообщения")
             return
 
-        self.logger.debug("Обработка rangefinder: source=%s, distance_cm=%s, sensor_id=%s", 
-                         data.source, data.distance_cm, data.sensor_id)
-
-        selected = self._range_selector.update(data, msg.get_timestamp())
+        # Используем контроллер переключения лидаров
+        selected = self._lidar_controller.handle_mav_data(data, msg.get_timestamp())
         if selected is None:
-            self.logger.debug("Селектор не выбрал источник (возможно, дубликат или нет валидных данных)")
             return
 
-        # Если выбран источник от MAV optical flow и у нас есть оригинальное сообщение,
-        # модифицируем min/max согласно логике и отправляем
-        if selected.source == "mav_of" and original_mav_msg is not None:
-            try:
-                min_distance, max_distance = self._calculate_min_max_distances(selected)
-                
-                # Создаём новое сообщение с модифицированными min/max
-                modified_msg = self._conn.mav.distance_sensor_encode(
-                    time_boot_ms=original_mav_msg.time_boot_ms,
-                    min_distance=min_distance,
-                    max_distance=max_distance,
-                    current_distance=original_mav_msg.current_distance,
-                    type=original_mav_msg.type,
-                    id=original_mav_msg.id,
-                    orientation=original_mav_msg.orientation,
-                    covariance=original_mav_msg.covariance,
-                )
-                self._conn.mav.send(modified_msg)
-            except Exception as e:  # noqa: BLE001
-                self.logger.error("Не удалось отправить модифицированное MAVLink сообщение: %s", e)
-        else:
-            # Для UART лидара или если нет оригинального сообщения - формируем новое
-            self._send_rangefinder(selected)
+        # Отправляем выбранные данные
+        self._send_rangefinder(selected)
 
     def _calculate_min_max_distances(self, data: RangefinderData) -> tuple[int, int]:
         """

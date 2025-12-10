@@ -53,10 +53,19 @@ class RangefinderSelectorConfig(BaseModel):
     min_quality: int = 0
 
 
+class MavLidarGpioConfig(BaseModel):
+    """Настройки GPIO для управления MAVLink лидаром."""
+
+    enabled: bool = True
+    gpio_chip: str = "/dev/gpiochip4"
+    gpio_line: int = 11
+    active_high: bool = True  # True = HIGH включает лидар
+
+
 class Lidar2000Config(BaseModel):
     """Настройки UART лидарного дальномера Lidar2000."""
 
-    enabled: bool = False
+    enabled: bool = True
     device: str = "/dev/ttyS7"
     baudrate: int = 115200
     timeout: float = 0.5
@@ -72,6 +81,16 @@ class Lidar2000Config(BaseModel):
     publish_rate_hz: float = 20.0
 
 
+class RangefinderSwitchConfig(BaseModel):
+    """Настройки автоматического переключения между лидарами."""
+
+    enabled: bool = False
+    switch_to_uart_threshold_cm: int = 500  # > 5м -> UART лидар
+    switch_to_mav_threshold_cm: int = 500   # < 5м -> MAVLink лидар
+    hysteresis_cm: int = 50  # Гистерезис для предотвращения частых переключений
+    mav_timeout_ms: int = 1000  # Если MAV лидар не шлёт данные дольше - используем UART
+
+
 class RangefinderConfig(BaseModel):
     """Общий конфиг дальномеров."""
 
@@ -79,6 +98,8 @@ class RangefinderConfig(BaseModel):
         default_factory=RangefinderSelectorConfig
     )
     lidar2000: Lidar2000Config = Field(default_factory=Lidar2000Config)
+    mav_gpio: MavLidarGpioConfig = Field(default_factory=MavLidarGpioConfig)
+    switcher: RangefinderSwitchConfig = Field(default_factory=RangefinderSwitchConfig)
 
 
 class Config(BaseModel):

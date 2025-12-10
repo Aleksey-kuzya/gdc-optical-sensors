@@ -51,13 +51,13 @@ def lidar2000_loop(start_event, stop_event, mailbox):
         return
 
     with lidar:
-        try:
-            lidar.start_continuous()
-        except Exception as e:  # noqa: BLE001
-            logger.error("Ошибка запуска непрерывного режима Lidar2000: %s", e)
-            start_event.set()
-            stop_event.set()
-            return
+        # try:
+        #     lidar.start_continuous()
+        # except Exception as e:  # noqa: BLE001
+        #     logger.error("Ошибка запуска непрерывного режима Lidar2000: %s", e)
+        #     start_event.set()
+        #     stop_event.set()
+        #     return
 
         start_event.set()
         logger.info("Lidar2000 loop запущен на %s", cfg.device)
@@ -65,7 +65,7 @@ def lidar2000_loop(start_event, stop_event, mailbox):
         while not stop_event.is_set():
             loop_started = time.perf_counter()
             try:
-                measurement = lidar.read_measurement()
+                measurement = lidar.single_measure()
                 logger.error("Measurement: %s", measurement)
             except LidarTimeoutError:
                 continue
