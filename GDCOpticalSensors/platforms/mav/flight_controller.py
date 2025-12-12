@@ -12,7 +12,7 @@ from GDCOpticalSensors.core.base.mavlink import ThreadingMavLinkEntry
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import CommandType, RangefinderData
-from GDCOpticalSensors.platforms.lidar.switcher import LidarSwitchController
+from GDCOpticalSensors.platforms.lidar.switcher import RangefinderFusionController
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -37,18 +37,15 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
 
         self._config = OpticalFlowSyncConfigManager.load()
         
-        # Контроллер переключения лидаров
-        self._lidar_controller = LidarSwitchController(self._config)
-        
-        # Сохраняем конфиг лидара для использования min/max при отправке
-        self._lidar_config = self._config.rangefinder.lidar2000
+        # Контроллер fusion дальномеров (short/long)
+        self._rangefinder_controller = RangefinderFusionController(self._config)
 
     def open(self):
         """Open the connection to the flight controller."""
         super().open()
         
-        # Инициализация контроллера лидаров
-        self._lidar_controller.open()
+        # Инициализация контроллера дальномеров (GPIO one-shot)
+        self._rangefinder_controller.open()
 
         # Base callbacks
         self.add_callback(
@@ -75,11 +72,6 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             "optical_flow_control",
             2,
             self._optical_flow_control_callback,
-        )
-        self.add_callback(
-            "lidar_timeout",
-            20,  # 20 Hz - проверка таймаута MAV, опрос UART если нужно
-            self._lidar_timeout_callback,
         )
 
     @classmethod
@@ -142,12 +134,6 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                     self.logger.info(f"Vehicle status changed: {status}")
             return
 
-    def _lidar_timeout_callback(self):
-        """Обработка таймаута MAVLink лидара - переход на UART."""
-        data = self._lidar_controller.handle_mav_timeout()
-        if data:
-            self._send_rangefinder(data)
-
     def _mailbox_callback(self):
         """Handle mailbox message from flight controller."""
         msg = self._mailbox.get_input_wait()
@@ -196,8 +182,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             self.logger.warning("Не удалось извлечь RangefinderData из сообщения")
             return
 
-        # Используем контроллер переключения лидаров
-        selected = self._lidar_controller.handle_mav_data(data, msg.get_timestamp())
+        # Используем контроллер fusion дальномеров
+        selected = self._rangefinder_controller.handle_data(data, msg.get_timestamp())
         if selected is None:
             return
 
@@ -205,28 +191,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._send_rangefinder(selected)
 
     def _calculate_min_max_distances(self, data: RangefinderData) -> tuple[int, int]:
-        """
-        Вычисляет min/max расстояния с учётом конфига UART лидара.
-        
-        Если UART лидар включен - комбинирует min/max из конфига и из данных:
-        - max = max(макс_конфиг_UART, макс_из_пакета)
-        - min = min(мин_конфиг_UART, мин_из_пакета)
-        Если UART лидар выключен - берёт min/max из данных источника.
-        
-        Возвращает кортеж (min_distance, max_distance) ограниченные до uint16 (0..65535).
-        """
-        if self._lidar_config.enabled:
-            # Комбинируем: max берём больший, min берём меньший (более строгий)
-            min_distance_cm = min(self._lidar_config.min_distance_cm, data.min_distance_cm)
-            max_distance_cm = max(self._lidar_config.max_distance_cm, data.max_distance_cm)
-        else:
-            min_distance_cm = data.min_distance_cm
-            max_distance_cm = data.max_distance_cm
-        
-        # Ограничиваем до uint16 (0..65535 см) согласно MAVLink спецификации
-        min_distance = max(0, min(65535, int(min_distance_cm)))
-        max_distance = max(0, min(65535, int(max_distance_cm)))
-        
+        """Ограничивает min/max до uint16 согласно MAVLink."""
+        min_distance = max(0, min(65535, int(data.min_distance_cm)))
+        max_distance = max(0, min(65535, int(data.max_distance_cm)))
         return min_distance, max_distance
 
     def _rangefinder_from_mavlink(

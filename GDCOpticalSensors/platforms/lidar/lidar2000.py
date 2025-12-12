@@ -7,7 +7,7 @@ import time
 from pymavlink import mavutil
 
 from GDCOpticalSensors.config.optical_flow import OpticalFlowSyncConfigManager
-from GDCOpticalSensors.core.base.lidar2000 import (
+from GDCOpticalSensors.platforms.drivers.lidar2000 import (
     Lidar2000,
     LidarError,
     LidarTimeoutError,
@@ -51,22 +51,24 @@ def lidar2000_loop(start_event, stop_event, mailbox):
         return
 
     with lidar:
-        # try:
-        #     lidar.start_continuous()
-        # except Exception as e:  # noqa: BLE001
-        #     logger.error("Ошибка запуска непрерывного режима Lidar2000: %s", e)
-        #     start_event.set()
-        #     stop_event.set()
-        #     return
+        try:
+            lidar.start_continuous()
+        except Exception as e:  # noqa: BLE001
+            logger.error("Ошибка запуска continuous режима Lidar2000: %s", e)
+            start_event.set()
+            stop_event.set()
+            return
 
         start_event.set()
-        logger.info("Lidar2000 loop запущен на %s", cfg.device)
+        logger.info("Lidar2000 started on %s", cfg.device)
+
+        last_publish_ts = 0.0
 
         while not stop_event.is_set():
-            loop_started = time.perf_counter()
             try:
-                measurement = lidar.single_measure()
-                logger.error("Measurement: %s", measurement)
+                # В continuous режиме прибор сам шлёт 0x89 фреймы, мы их только читаем.
+                measurement = lidar.read_measurement()
+                logger.debug("Measurement: %s", measurement)
             except LidarTimeoutError:
                 continue
             except LidarError as e:
@@ -80,6 +82,12 @@ def lidar2000_loop(start_event, stop_event, mailbox):
 
             if not measurement.ok or measurement.distance_m is None:
                 continue
+
+            # rate-limit публикации, но чтение продолжаем постоянно (чтобы не копился буфер UART)
+            now = time.perf_counter()
+            if period_s > 0 and (now - last_publish_ts) < period_s:
+                continue
+            last_publish_ts = now
 
             distance_cm = int(measurement.distance_m * 100)
             distance_cm = _clamp_distance_cm(
@@ -103,12 +111,6 @@ def lidar2000_loop(start_event, stop_event, mailbox):
             logger.debug("Отправка rangefinder в mailbox: distance_cm=%s, sensor_id=%s", 
                         distance_cm, cfg.sensor_id)
             mailbox.put_output(Message("rangefinder", data))
-
-            if period_s > 0:
-                elapsed = time.perf_counter() - loop_started
-                sleep_time = period_s - elapsed
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
 
         try:
             lidar.stop_continuous()

@@ -19,6 +19,7 @@ from GDCOpticalSensors.platforms.mav.flight_controller import (
     MavLinkFlightController,
 )
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
+from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
 from GDCOpticalSensors.platforms.types.data import CommandType, OpticalFlowData
 from GDCOpticalSensors.platforms.video.gst import CvGstVideo
 
@@ -154,8 +155,15 @@ class Sib5xOpticalFlowLauncher:
             logger.fatal("IPixel optical flow process not started")
             return 3
 
-        # UART лидар теперь управляется напрямую из flight_controller через LidarSwitchController
-        # Отдельный процесс не нужен
+        # Start Lidar2000 process (UART long-range rangefinder)
+        process_lidar2000 = Process(
+            lidar2000_loop,
+            "lidar2000-process",
+        )
+        process_lidar2000.start()
+        if not process_lidar2000.wait_is_started():
+            logger.fatal("Lidar2000 process not started")
+            return 3
 
         # Start camera optical flow process
         process_of_cam = Process(
@@ -174,6 +182,7 @@ class Sib5xOpticalFlowLauncher:
         mail.register_mailbox(process_fc.get_mailbox())
         mail.register_mailbox(process_of_cam.get_mailbox())
         mail.register_mailbox(process_of_upixel.get_mailbox())
+        mail.register_mailbox(process_lidar2000.get_mailbox())
 
         mail.subscribe(process_of_cam.get_mailbox(), "command")
         mail.subscribe(process_fc.get_mailbox(), "rangefinder")
@@ -187,6 +196,7 @@ class Sib5xOpticalFlowLauncher:
             should_run &= process_of_cam.is_started()
             should_run &= process_fc.is_started()
             should_run &= process_of_upixel.is_started()
+            should_run &= process_lidar2000.is_started()
             await asyncio.sleep(1)
         else:
             logger.fatal(
@@ -203,6 +213,11 @@ class Sib5xOpticalFlowLauncher:
         process_of_upixel.stop()
         if process_of_upixel.is_alive():
             process_of_upixel.join()
+
+        # Stop Lidar2000 process
+        process_lidar2000.stop()
+        if process_lidar2000.is_alive():
+            process_lidar2000.join()
 
         # Stop flight controller process
         process_fc.stop()

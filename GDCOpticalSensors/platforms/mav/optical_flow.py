@@ -14,6 +14,16 @@ from GDCOpticalSensors.platforms.types.data import (
     RangefinderData,
 )
 
+try:
+    import gpiod
+
+    HAS_GPIOD = True
+    # Определяем версию gpiod API
+    GPIOD_V2 = hasattr(gpiod, "LineSettings")
+except ImportError:
+    HAS_GPIOD = False
+    GPIOD_V2 = False
+
 
 class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
     """MavLinkOpticalFlow - MAVLink implementation for optical flow sensor."""
@@ -26,10 +36,60 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
             **kwargs: Additional keyword arguments
         """
         super().__init__(*args, **kwargs, heartbeat_wait=False)
+        self._gpio_chip = None
+        self._gpio_line = None
+        self._gpio_enabled = False
 
 
     def open(self):
         super().open()
+
+        # GPIO one-shot enable for short-range lidar (OF rangefinder)
+        cfg_gpio = OpticalFlowSyncConfigManager.load().rangefinder.mav_gpio
+        if cfg_gpio.enabled:
+            if not HAS_GPIOD:
+                self.logger.warning("gpiod не установлен, GPIO управление недоступно")
+            else:
+                try:
+                    if GPIOD_V2:
+                        # gpiod v2.x API
+                        from gpiod.line import Direction, Value
+
+                        chip = gpiod.Chip(cfg_gpio.gpio_chip)
+                        line_settings = gpiod.LineSettings(
+                            direction=Direction.OUTPUT,
+                            output_value=(
+                                Value.ACTIVE if cfg_gpio.active_high else Value.INACTIVE
+                            ),
+                        )
+                        line_config = {cfg_gpio.gpio_line: line_settings}
+                        self._gpio_line = chip.request_lines(
+                            consumer="of_rangefinder",
+                            config=line_config,
+                        )
+                        self._gpio_chip = chip
+                        self._gpio_enabled = True
+                    else:
+                        # gpiod v1.x API
+                        self._gpio_chip = gpiod.Chip(cfg_gpio.gpio_chip)
+                        self._gpio_line = self._gpio_chip.get_line(cfg_gpio.gpio_line)
+                        self._gpio_line.request(
+                            consumer="of_rangefinder",
+                            type=gpiod.LINE_REQ_DIR_OUT,
+                        )
+                        # one-shot enable
+                        value = 1 if cfg_gpio.active_high else 0
+                        self._gpio_line.set_value(value)
+                        self._gpio_enabled = True
+
+                    self.logger.info(
+                        "OF lidar power GPIO enabled: %s line %d (API v%s)",
+                        cfg_gpio.gpio_chip,
+                        cfg_gpio.gpio_line,
+                        "2.x" if GPIOD_V2 else "1.x",
+                    )
+                except Exception as e:  # noqa: BLE001
+                    self.logger.error("Ошибка открытия/установки GPIO: %s", e)
 
         # Mavlink reader callbacks
         self.add_mav_reader_callback(
@@ -44,6 +104,22 @@ class MavLinkOpticalFlow(PyMavLinkEntry, ThreadingMavLinkEntry):
             80,
             self._rangefinder_read_callback,
         )
+
+    def close(self):
+        # Не выключаем GPIO (по требованию), только освобождаем ресурс при остановке процесса.
+        try:
+            if self._gpio_line is not None:
+                try:
+                    self._gpio_line.release()
+                except Exception:
+                    pass
+            if self._gpio_chip is not None and GPIOD_V2:
+                try:
+                    self._gpio_chip.close()
+                except Exception:
+                    pass
+        finally:
+            super().close()
 
     @classmethod
     def get_config(cls) -> Dict[str, Any]:

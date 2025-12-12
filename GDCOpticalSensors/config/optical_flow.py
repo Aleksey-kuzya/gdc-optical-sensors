@@ -91,6 +91,35 @@ class RangefinderSwitchConfig(BaseModel):
     mav_timeout_ms: int = 1000  # Если MAV лидар не шлёт данные дольше - используем UART
 
 
+class RangefinderFusionConfig(BaseModel):
+    """
+    Настройки слияния (fusion) двух дальномеров по высоте.
+
+    Идея:
+    - ниже blend_start_cm используем short-range (обычно OF/MAV);
+    - в диапазоне [blend_start_cm; blend_end_cm] плавно переходим на long-range (Lidar2000);
+    - выше short_range_off_cm short-range полностью игнорируется.
+    """
+
+    enabled: bool = True
+    blend_start_cm: int = 500
+    blend_end_cm: int = 750
+    short_range_off_cm: int = 850
+
+    # Таймауты "свежести" по источникам. Если =0, берём selector.max_age_ms.
+    # Важно: long-range обычно низкочастотный, поэтому по умолчанию даём ему больший TTL.
+    short_max_age_ms: int = 0
+    long_max_age_ms: int = 5000
+
+    # В зоне смешивания, если один из источников протух — не смешиваем, берём доступный.
+    require_both_for_blend: bool = True
+
+    # Отладочный вывод одной строкой фиксированной длины (обновляется через '\r')
+    debug_line_enabled: bool = False
+    debug_line_period_ms: int = 200
+    debug_line_width: int = 160
+
+
 class RangefinderConfig(BaseModel):
     """Общий конфиг дальномеров."""
 
@@ -100,6 +129,7 @@ class RangefinderConfig(BaseModel):
     lidar2000: Lidar2000Config = Field(default_factory=Lidar2000Config)
     mav_gpio: MavLidarGpioConfig = Field(default_factory=MavLidarGpioConfig)
     switcher: RangefinderSwitchConfig = Field(default_factory=RangefinderSwitchConfig)
+    fusion: RangefinderFusionConfig = Field(default_factory=RangefinderFusionConfig)
 
 
 class Config(BaseModel):

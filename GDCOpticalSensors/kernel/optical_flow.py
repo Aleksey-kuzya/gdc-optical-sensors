@@ -132,7 +132,7 @@ class OpticalFlow:
             )
             self.tracked_features = corners0
             self.feature_lifetime = 0
-            self.logger.info(
+            self.logger.debug(
                 "Searching for new features, "
                 f"found: {len(corners0) if corners0 is not None else 0}"
             )
@@ -431,7 +431,7 @@ class OpticalFlow:
         """Сбрасывает текущие features и заставляет искать новые"""
         self.tracked_features = None
         self.feature_lifetime = 0
-        self.logger.info(
+        self.logger.debug(
             "Feature tracking reset, will search for new features"
         )
 
