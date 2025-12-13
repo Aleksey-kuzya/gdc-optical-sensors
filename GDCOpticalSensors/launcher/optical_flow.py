@@ -73,7 +73,10 @@ def optical_flow_loop(
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
-            optical_flow_received_timestamp = time.perf_counter_ns()
+            # timestamp_ns: используем для синхронизации/видеострима/логов (ns)
+            optical_flow_received_timestamp_ns = time.perf_counter_ns()
+            # capture_time_s: используем для dt внутри optical flow (seconds)
+            capture_time_s = time.perf_counter()
 
             # wait commands from FC
             msg = mailbox.get_input()
@@ -89,66 +92,105 @@ def optical_flow_loop(
                         logger.info("Optical flow resumed")
                         suspended = False
 
-            # if process is not suspended, process the frame
-            if not suspended:
-                gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
-                # Ensure proper data type
-                if isinstance(gray, np.ndarray) and gray.dtype != np.uint8:
-                    gray = gray.astype(np.uint8, copy=False)
+            # if process is suspended, send zeros to FC to keep it "happy"
+            if suspended:
+                roll_vector = 0.0
+                pitch_vector = 0.0
 
-                gray = of.pre_process(gray)
-                of.process(gray, optical_flow_received_timestamp)
-
-            # Prepare OF packet
-            roll_vector = of.get_roll_vector() * fps / (width / 2)
-            pitch_vector = of.get_pitch_vector() * fps / (height / 2)
-    
-            data = OpticalFlowData(
-                time_usec=0,
-                sensor_id=0,
-                flow_x=roll_vector,
-                flow_y=pitch_vector,
-                flow_comp_m_x=0,
-                flow_comp_m_y=0,
-                ground_distance=0,
-                quality=245,
-            )
-            msg = Message(
-                "optical_flow_camera", data, optical_flow_received_timestamp
-            )
-            mailbox.put_output(msg)
-    
-            it += 1
-            end_time = time.perf_counter()
-            if end_time - start_time > debug_period_s:
-                logger.info(
-                    "FPS: {0:4.1f}; "
-                    "Roll vector: {1:+4.3f}; "
-                    "Pitch vector: {2:+4.3f}".format(
-                        it / (end_time - start_time),
-                        roll_vector,
-                        pitch_vector,
-                    ),
+                data = OpticalFlowData(
+                    time_usec=0,
+                    sensor_id=0,
+                    flow_x=roll_vector,
+                    flow_y=pitch_vector,
+                    flow_comp_m_x=0,
+                    flow_comp_m_y=0,
+                    ground_distance=0,
+                    quality=245,
                 )
-
-            # Check if optical flow processing was successful
-            if (
-                flow_points is None
-                or flow_vectors_x is None
-                or flow_vectors_y is None
-                or len(flow_points) == 0
-                or len(flow_vectors_x) == 0
-                or len(flow_vectors_y) == 0
-            ):
-                # Skip this frame if processing failed or returned empty arrays
-                logger.info(
-                    "Optical flow processing failed or "
-                    "returned empty results, skipping frame",
+                msg = Message(
+                    "optical_flow_camera",
+                    data,
+                    optical_flow_received_timestamp_ns,
                 )
+                mailbox.put_output(msg)
+
+                # Keep video stream/recorder alive in suspend: send raw frame with
+                # zero flow and empty vectors.
+                should_send_stream = (
+                    config.video_output_enable
+                    and (
+                        getattr(config.video_output, "enabled", True)
+                        or config.video_recording.enabled
+                    )
+                )
+                if should_send_stream:
+                    mailbox.put_output(
+                        Message(
+                            "optical_flow_stream",
+                            OpticalFlowStreamData(
+                                timestamp_ns=optical_flow_received_timestamp_ns,
+                                frame=frame,
+                                roll_vector=roll_vector,
+                                pitch_vector=pitch_vector,
+                                flow_points=np.array([]),
+                                flow_vectors_x=np.array([]),
+                                flow_vectors_y=np.array([]),
+                                dt_s=0.0,
+                                quality=245,
+                                mode="suspend",
+                            ),
+                            optical_flow_received_timestamp_ns,
+                        )
+                    )
                 continue
 
-            roll_vector = of.get_roll_vector() * fps / (width / 2)
-            pitch_vector = of.get_pitch_vector() * fps / (height / 2)
+            gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
+            # Ensure proper data type
+            if isinstance(gray, np.ndarray) and gray.dtype != np.uint8:
+                gray = gray.astype(np.uint8, copy=False)
+
+            gray = of.pre_process(gray)
+            flow_points, flow_vectors_x, flow_vectors_y, _dt = of.process(
+                gray, capture_time_s
+            )
+
+            # Contract: NEVER skip publishing due to empty points.
+            # Empty arrays are valid (fallback/degenerate texture); we still
+            # publish vectors with reduced quality.
+            if flow_points is None:
+                flow_points = np.array([])
+            if flow_vectors_x is None:
+                flow_vectors_x = np.array([])
+            if flow_vectors_y is None:
+                flow_vectors_y = np.array([])
+
+            dt_s = float(_dt) if _dt is not None else 0.0
+
+            # Определяем режим и качество (для FC/логов/диагностики)
+            features_count = int(len(flow_points)) if hasattr(flow_points, "__len__") else 0
+            fallback_status = of.get_fallback_status()
+            is_fallback = features_count == 0 and fallback_status.get("consecutive_failures", 0) > 0
+            if dt_s <= 1e-6 and features_count == 0:
+                mode = "init"
+            elif is_fallback:
+                mode = "fallback"
+            else:
+                mode = "track" if features_count > 0 else "no_features"
+
+            if mode == "track":
+                # 0..255, насыщение после ~100 точек
+                quality = int(max(50, min(255, 255 * min(1.0, features_count / 100.0))))
+            elif mode == "fallback":
+                quality = 10
+            else:
+                quality = 0
+
+            # Масштабируем смещение в "скорость" через реальный dt, а не конфиговый fps
+            # (fps оставляем как fallback на случай dt=0)
+            rate_hz = (1.0 / dt_s) if dt_s > 1e-6 else float(fps)
+
+            roll_vector = of.get_roll_vector() * rate_hz / (width / 2)
+            pitch_vector = of.get_pitch_vector() * rate_hz / (height / 2)
 
             # data for FC
             data = OpticalFlowData(
@@ -159,10 +201,12 @@ def optical_flow_loop(
                 flow_comp_m_x=0,
                 flow_comp_m_y=0,
                 ground_distance=0,
-                quality=245,
+                quality=quality,
             )
             msg = Message(
-                "optical_flow_camera", data, optical_flow_received_timestamp
+                "optical_flow_camera",
+                data,
+                optical_flow_received_timestamp_ns,
             )
             mailbox.put_output(msg)
 
@@ -170,30 +214,49 @@ def optical_flow_loop(
             msg = Message(
                 "optical_flow_metrics",
                 OpticalFlowMetricsData(
-                    time_usec=optical_flow_received_timestamp,
+                    time_usec=optical_flow_received_timestamp_ns,
                     roll_vector=roll_vector,
                     pitch_vector=pitch_vector,
                     flow_points=flow_points,
                     flow_vectors_x=flow_vectors_x,
                     flow_vectors_y=flow_vectors_y,
+                    dt_s=dt_s,
+                    quality=quality,
+                    mode=mode,
+                    tracked_features_count=of.get_feature_tracking_params().get(
+                        "tracked_features_count", 0
+                    ),
+                    consecutive_failures=fallback_status.get(
+                        "consecutive_failures", 0
+                    ),
                 ),
             )
             mailbox.put_output(msg)
 
             # data for video stream
-            if config.video_output_enable:
+            should_send_stream = (
+                config.video_output_enable
+                and (
+                    getattr(config.video_output, "enabled", True)
+                    or config.video_recording.enabled
+                )
+            )
+            if should_send_stream:
                 msg = Message(
                     "optical_flow_stream",
                     OpticalFlowStreamData(
-                        timestamp=optical_flow_received_timestamp,
+                        timestamp_ns=optical_flow_received_timestamp_ns,
                         frame=frame,
                         roll_vector=roll_vector,
                         pitch_vector=pitch_vector,
                         flow_points=flow_points,
                         flow_vectors_x=flow_vectors_x,
                         flow_vectors_y=flow_vectors_y,
+                        dt_s=dt_s,
+                        quality=quality,
+                        mode=mode,
                     ),
-                    optical_flow_received_timestamp,
+                    optical_flow_received_timestamp_ns,
                 )
                 mailbox.put_output(msg)
 
@@ -214,7 +277,7 @@ def optical_flow_loop(
     except KeyboardInterrupt:
         logger.info("Optical Flow Loop stopping...: KeyboardInterrupt")
     except Exception as e:
-        logger.error("Optical Flow Loop stopping...: {0}".format(e))
+        logger.exception("Optical Flow Loop stopping...: {0}".format(e))
 
     stop_event.set()
     video_input.close()
@@ -261,15 +324,20 @@ class Sib5xOpticalFlowLauncher:
             process_stats_miner = None
 
         # Start video stream loop
-        process_video_stream = Process(
-            Sib5xVideoStream.loop,
-            "video-stream-process",
-            mailbox_timeout=1.0,
-        )
-        process_video_stream.start()
-        if not process_video_stream.wait_is_started():
-            logger.warning("Debugger process not started")
-            process_video_stream = None
+        process_video_stream = None
+        if (
+            config.video_output_enable
+            and getattr(config.video_output, "enabled", True)
+        ):
+            process_video_stream = Process(
+                Sib5xVideoStream.loop,
+                "video-stream-process",
+                mailbox_timeout=1.0,
+            )
+            process_video_stream.start()
+            if not process_video_stream.wait_is_started():
+                logger.warning("Debugger process not started")
+                process_video_stream = None
 
         # Start video record process
         process_video_record = Process(
@@ -364,6 +432,11 @@ class Sib5xOpticalFlowLauncher:
                 process_video_stream.get_mailbox(),
                 "optical_flow_stream",
             )
+        if process_video_record is not None:
+            mail.subscribe(
+                process_video_record.get_mailbox(),
+                "optical_flow_stream",
+            )
         mail.subscribe(process_of_cam.get_mailbox(), "command")
         mail.subscribe(process_fc.get_mailbox(), "rangefinder")
         mail.subscribe(process_fc.get_mailbox(), "optical_flow_camera")
@@ -387,44 +460,63 @@ class Sib5xOpticalFlowLauncher:
         except KeyboardInterrupt:
             logger.info("Optical Flow service stopping...")
 
+        # Stop mail service thread (it is daemon, but we want clean shutdown)
+        try:
+            mail.close()
+        except Exception:
+            pass
+
+        # Сразу закрываем mailbox очереди в родителе, чтобы не зависнуть на mp.Queue feeder threads.
+        for p in (
+            process_of_cam,
+            process_of_upixel,
+            process_lidar2000,
+            process_fc,
+            process_video_record,
+            process_video_stream,
+            process_stats_miner,
+        ):
+            if p is None:
+                continue
+            try:
+                p.get_mailbox().close()
+            except Exception:
+                pass
+
+        def _stop_proc(p: Process, name: str, timeout: float = 1.0):
+            if p is None:
+                return
+            logger.info(f"Stopping {name}")
+            try:
+                ok = p.stop_and_join(timeout=timeout, force=True)
+                if not ok and p.is_alive():
+                    logger.error(f"{name} is still alive after force stop")
+            except Exception as e:
+                logger.exception(f"Failed to stop {name}: {e}")
+
         # Stop optical flow camera process
-        logger.info("Stopping optical flow camera process")
-        process_of_cam.stop()
-        if process_of_cam.is_alive():
-            process_of_cam.join(1)
+        _stop_proc(process_of_cam, "optical flow camera process", timeout=1.0)
 
         # Stop UPixel optical flow process
-        process_of_upixel.stop()
-        if process_of_upixel.is_alive():
-            process_of_upixel.join(1)
+        _stop_proc(process_of_upixel, "upixel optical flow process", timeout=1.0)
 
         # Stop Lidar2000 process
-        process_lidar2000.stop()
-        if process_lidar2000.is_alive():
-            process_lidar2000.join()
+        _stop_proc(process_lidar2000, "lidar2000 process", timeout=1.0)
 
         # Stop flight controller process
-        process_fc.stop()
-        if process_fc.is_alive():
-            process_fc.join(1)
+        _stop_proc(process_fc, "flight controller process", timeout=1.0)
 
         # Stop video record process
         if process_video_record is not None:
-            process_video_record.stop()
-            if process_video_record.is_alive():
-                process_video_record.join(1)
+            _stop_proc(process_video_record, "video record process", timeout=1.0)
 
         # Stop video stream process
         if process_video_stream is not None:
-            process_video_stream.stop()
-            if process_video_stream.is_alive():
-                process_video_stream.join(1)
+            _stop_proc(process_video_stream, "video stream process", timeout=1.0)
 
         # Stop stats miner process
         if process_stats_miner is not None:
-            process_stats_miner.stop()
-            if process_stats_miner.is_alive():
-                process_stats_miner.join(1)
+            _stop_proc(process_stats_miner, "stats miner process", timeout=1.0)
 
         logger.info("OpticalFlow sensor service stopped")
 

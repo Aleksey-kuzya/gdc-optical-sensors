@@ -16,7 +16,8 @@ from GDCOpticalSensors.platforms.types.data import (
 )
 from GDCOpticalSensors.platforms.video.gst import create_video_recorder
 from GDCOpticalSensors.platforms.video.gst import (
-    CvGstVideoOutputShmem as VideoOutput,
+    CvGstVideoOutputRtsp,
+    CvGstVideoOutputShmem,
 )
 from GDCOpticalSensors.utils.dlogger_writer import MessagePackDataWriter
 from GDCOpticalSensors.utils.session_manager import SessionDirectoryManager
@@ -31,6 +32,7 @@ def draw_optical_flow_vectors(
     flow_points=None,
     flow_vectors_x=None,
     flow_vectors_y=None,
+    output_format: str = "NV12",
 ):
     """
     Draw optical flow vectors and points on the frame.
@@ -105,6 +107,9 @@ def draw_optical_flow_vectors(
                         tipLength=0.2,
                     )
 
+    if output_format.upper() == "BGR":
+        return bgr_frame
+
     # Convert back to NV12
     yuv_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2YUV)
 
@@ -147,15 +152,31 @@ class Sib5xVideoStream:
         config = OpticalFlowSyncConfigManager.load()
         width = config.kernel.video_input.width
         height = config.kernel.video_input.height
-        fps = config.kernel.video_input.dst_fps
+        # Важно: частота выдачи видеострима должна соответствовать video_output.dst_fps,
+        # иначе мы можем генерировать кадров больше, чем способен принять энкодер/сеть,
+        # и это приводит к накоплению задержки/дропам.
+        vo_cfg = config.kernel.video_output
+        fps = getattr(vo_cfg, "dst_fps", config.kernel.video_input.dst_fps)
 
         # Open video output
-        if config.kernel.video_output_enable:
-            video_output = VideoOutput(
-                width=width,
-                height=height,
-                **dict(config.kernel.video_output),
-            )
+        if config.kernel.video_output_enable and getattr(vo_cfg, "enabled", True):
+            if getattr(vo_cfg, "mode", "shm") == "rtsp":
+                video_output = CvGstVideoOutputRtsp(
+                    width=width,
+                    height=height,
+                    dst_fps=vo_cfg.dst_fps,
+                    rtsp_url=vo_cfg.rtsp_url,
+                    rtsp_protocols=getattr(vo_cfg, "rtsp_protocols", "tcp"),
+                    h264_bitrate=getattr(vo_cfg, "h264_bitrate", 1_000_000),
+                    h264_gop=getattr(vo_cfg, "h264_gop", 60),
+                )
+            else:
+                video_output = CvGstVideoOutputShmem(
+                    width=width,
+                    height=height,
+                    dst_fps=vo_cfg.dst_fps,
+                    socket_path=vo_cfg.socket_path,
+                )
             video_output.open()
 
         start_event.set()
@@ -164,11 +185,25 @@ class Sib5xVideoStream:
         prev_frame = None
         try:
             while not stop_event.is_set():
-                if not config.kernel.video_output_enable:
+                if not config.kernel.video_output_enable or not getattr(
+                    vo_cfg, "enabled", True
+                ):
                     time.sleep(10)
                     continue
 
                 msg = mailbox.get_input_wait(timeout=1 / fps / 10)
+
+                # Защита от накопления задержки: дропаем очередь, оставляя самый свежий кадр.
+                # Это гарантирует, что мы не будем "догонять хвост" при просадках.
+                if msg is not None and msg.get_type() == "optical_flow_stream":
+                    latest = msg
+                    while True:
+                        nxt = mailbox.get_input()
+                        if nxt is None:
+                            break
+                        if nxt.get_type() == "optical_flow_stream":
+                            latest = nxt
+                    msg = latest
 
                 now_time = time.perf_counter()
                 dt = now_time - last_stream_time
@@ -178,6 +213,22 @@ class Sib5xVideoStream:
                     frame = prev_frame
                 elif msg.get_type() == "optical_flow_stream":
                     data = msg.get_data()
+                    # Проверяем лаг относительно момента получения кадра на входе (perf_counter_ns).
+                    # timestamp создаётся в optical_flow_loop: time.perf_counter_ns()
+                    if hasattr(data, "timestamp_ns") and data.timestamp_ns:
+                        lag_s = (time.perf_counter_ns() - data.timestamp_ns) / 1e9
+                        max_lag_s = getattr(vo_cfg, "max_lag_s", 0.5)
+                        if lag_s > max_lag_s:
+                            logger.warning(
+                                "Video stream lag too high: {0:.3f}s > {1:.3f}s. "
+                                "Dropping queued frames.".format(lag_s, max_lag_s)
+                            )
+
+                    out_fmt = (
+                        "BGR"
+                        if getattr(vo_cfg, "mode", "shm") == "rtsp"
+                        else "NV12"
+                    )
                     frame = draw_optical_flow_vectors(
                         data.frame,
                         data.roll_vector,
@@ -187,6 +238,7 @@ class Sib5xVideoStream:
                         data.flow_points,
                         data.flow_vectors_x,
                         data.flow_vectors_y,
+                        output_format=out_fmt,
                     )
                     prev_frame = frame
 
@@ -249,13 +301,14 @@ class Sib5xVideoRecorder:
             while not stop_event.is_set():
                 msg = mailbox.get_input_wait()
                 if msg is None:
-                    logger.error("Data is None")
+                    # Mailbox returns None on timeout; this is normal when stream
+                    # messages are temporarily absent. Do not spam error logs.
                     continue
                 if msg.get_type() == "optical_flow_stream":
                     data = msg.get_data()
                     if start_timestamp is None:
-                        start_timestamp = data.timestamp
-                    pts = data.timestamp - start_timestamp
+                        start_timestamp = data.timestamp_ns
+                    pts = data.timestamp_ns - start_timestamp
 
                     video_recorder.put_frame((data.frame, pts))
         except KeyboardInterrupt:

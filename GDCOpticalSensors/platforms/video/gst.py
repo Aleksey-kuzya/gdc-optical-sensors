@@ -283,12 +283,16 @@ class CvGstVideoOutputShmem(VideoOutputBase):
         ).format(self._socket_path, self._shmem_size)
 
         self.logger.info(f"Pipeline: {pipeline}")
+        # NV12 в OpenCV представляется как одно-канальная матрица высотой H*3/2.
+        # Поэтому для VideoWriter frameSize должен совпадать с реальной матрицей:
+        # (width, height * 3 / 2), иначе OpenCV/GStreamer может ругаться на push буферов.
+        out_h = self._height * 3 // 2
         self._cap = cv2.VideoWriter(
             pipeline,
             cv2.CAP_GSTREAMER,
             0,
             self._dst_fps,
-            (self._width, self._height),
+            (self._width, out_h),
             False,
         )
         if not self._cap.isOpened():
@@ -304,6 +308,98 @@ class CvGstVideoOutputShmem(VideoOutputBase):
 
     def _put_frame_impl(self, frame: np.ndarray):
         """Put frame to video."""
+        self._cap.write(frame)
+
+
+class CvGstVideoOutputRtsp(VideoOutputBase):
+    """
+    Вывод видеопотока напрямую в RTSP сервер (например, mediamtx) через rtspclientsink.
+
+    На вход подаются кадры BGR (uint8, HxWx3) — так проще совместить OpenCV VideoWriter
+    с GStreamer appsrc без конфликтов caps.
+
+    Внутри выполняется videoconvert -> NV12 -> H.264 и публикация по RTSP RECORD.
+    """
+
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        dst_fps: int,
+        rtsp_url: str,
+        rtsp_protocols: str = "tcp",
+        h264_bitrate: int = 1_000_000,
+        h264_gop: int = 60,
+        color_format: str = "BGR",
+    ):
+        super().__init__(name="CvGstVideoOutputRtsp")
+
+        self._width = width
+        self._height = height
+        self._dst_fps = dst_fps
+        self._rtsp_url = rtsp_url
+        self._rtsp_protocols = rtsp_protocols
+
+        self._h264_bitrate = h264_bitrate
+        self._h264_gop = h264_gop
+
+        if color_format != "BGR":
+            raise ValueError(f"Unsupported color format: {color_format}")
+
+        self._cap: cv2.VideoWriter = None
+
+    def _is_opened_impl(self) -> bool:
+        if not self._cap:
+            return False
+        return self._cap.isOpened()
+
+    def _open_impl(self):
+        # appsrc time-stamps are important for live streaming
+        pipeline = (
+            "appsrc name=appsrc is-live=true format=time do-timestamp=true "
+        )
+        pipeline += (
+            "caps=video/x-raw,format=BGR,width={0},height={1},framerate={2}/1 ! "
+        ).format(self._width, self._height, self._dst_fps)
+        pipeline += (
+            # Ограничиваем очередь по времени, чтобы:
+            # - не накапливать задержку (как при max-size-*=0)
+            # - не получать "дерганье" из-за слишком маленького числа буферов
+            # 200мс обычно хватает, чтобы сгладить джиттер и удержать low-latency.
+            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=200000000 leaky=downstream ! "
+        )
+        pipeline += "videoconvert ! video/x-raw,format=NV12 ! "
+        pipeline += (
+            "mpph264enc rc-mode=cbr "
+            "bps={0} bps-min={0} bps-max={0} "
+            "gop={1} profile=baseline header-mode=each-idr ! "
+        ).format(self._h264_bitrate, self._h264_gop)
+        pipeline += "h264parse ! "
+        pipeline += "video/x-h264,stream-format=byte-stream,alignment=au ! "
+        pipeline += (
+            "rtspclientsink location={0} protocols={1}"
+        ).format(self._rtsp_url, self._rtsp_protocols)
+
+        self.logger.info(f"Pipeline: {pipeline}")
+        self._cap = cv2.VideoWriter(
+            pipeline,
+            cv2.CAP_GSTREAMER,
+            0,
+            self._dst_fps,
+            (self._width, self._height),
+            True,
+        )
+        if not self._cap.isOpened():
+            raise RuntimeError("Failed to open RTSP video output")
+
+    def _close_impl(self):
+        self._cap.release()
+        self._cap = None
+
+    def _get_shape_impl(self) -> Tuple[int, int, int]:
+        return self._width, self._height, 3
+
+    def _put_frame_impl(self, frame: np.ndarray):
         self._cap.write(frame)
 
 

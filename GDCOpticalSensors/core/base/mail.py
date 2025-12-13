@@ -24,6 +24,27 @@ class MailBox:
         self._input_queue = mp.Queue(maxsize=maxsize)
         self._output_queue = mp.Queue(maxsize=maxsize)
         self._timeout = timeout
+        self._closed = False
+
+    def close(self):
+        """
+        Корректно закрыть multiprocessing.Queue.
+        Это важно: иначе при выходе Python может зависнуть на join feeder thread очереди.
+        """
+        if self._closed:
+            return
+        self._closed = True
+
+        for q in (self._input_queue, self._output_queue):
+            try:
+                q.close()
+            except Exception:
+                pass
+            # Не даём интерпретатору зависнуть на join_thread() в atexit
+            try:
+                q.cancel_join_thread()
+            except Exception:
+                pass
 
     def put_input_wait(self, msg: Message) -> None:
         """Put message to input queue. Blocking.

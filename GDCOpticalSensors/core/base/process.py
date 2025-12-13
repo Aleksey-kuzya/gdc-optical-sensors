@@ -3,6 +3,7 @@ import multiprocessing as mp
 from typing import Callable
 
 from GDCOpticalSensors.core.base.mail import MailBox
+from GDCOpticalSensors.core.logger import get_logger
 
 
 @dataclass
@@ -21,6 +22,7 @@ class Process(mp.Process):
         mailbox_size: int = 4,
         mailbox_timeout: float = 0.01,
     ):
+        self._logger = get_logger(f"Process.{name}")
         self._start_event = mp.Event()
         self._stop_event = mp.Event()
         self._mailbox = MailBox(
@@ -54,3 +56,68 @@ class Process(mp.Process):
 
     def stop(self):
         self._stop_event.set()
+
+    def stop_and_join(self, timeout: float = 1.0, force: bool = True) -> bool:
+        """
+        Мягко попросить процесс завершиться (stop_event), подождать timeout.
+        Если не завершился и force=True — terminate/kill.
+
+        Returns:
+            bool: True если процесс остановлен, False если пришлось форсировать и он всё равно жив.
+        """
+        try:
+            self.stop()
+        except Exception:
+            # stop_event может быть уже закрыт при интерпретатор shutdown
+            pass
+
+        # ВАЖНО: закрываем очереди ДО join/terminate, иначе feeder-thread mp.Queue
+        # может зависнуть в write() (читатель уже умер), и процесс не завершится.
+        try:
+            self._mailbox.close()
+        except Exception:
+            pass
+
+        try:
+            self.join(timeout=timeout)
+        except Exception:
+            pass
+
+        if not self.is_alive():
+            return True
+
+        if not force:
+            return False
+
+        # Форсируем: terminate -> join -> (если есть) kill
+        try:
+            self._logger.warning(
+                "Process did not stop in %.2fs, terminating...", timeout
+            )
+            self.terminate()
+        except Exception:
+            pass
+
+        try:
+            self.join(timeout=timeout)
+        except Exception:
+            pass
+
+        if not self.is_alive():
+            return True
+
+        # Python 3.12: mp.Process.kill() доступен
+        if hasattr(self, "kill"):
+            try:
+                self._logger.error(
+                    "Process still alive after terminate, killing..."
+                )
+                self.kill()
+            except Exception:
+                pass
+            try:
+                self.join(timeout=timeout)
+            except Exception:
+                pass
+
+        return not self.is_alive()

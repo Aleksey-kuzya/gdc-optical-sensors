@@ -30,13 +30,17 @@ class OpticalFlowData:
 
 @dataclasses.dataclass
 class OpticalFlowStreamData:
-    timestamp: float
+    # timestamp в наносекундах (perf_counter_ns) для измерения лага/PTS
+    timestamp_ns: int
     frame: np.ndarray
     roll_vector: float
     pitch_vector: float
     flow_points: np.ndarray
     flow_vectors_x: np.ndarray
     flow_vectors_y: np.ndarray
+    dt_s: float = 0.0
+    quality: int = 0
+    mode: str = "unknown"
 
 
 @dataclasses.dataclass
@@ -47,6 +51,11 @@ class OpticalFlowMetricsData:
     flow_points: np.ndarray
     flow_vectors_x: np.ndarray
     flow_vectors_y: np.ndarray
+    dt_s: float = 0.0
+    quality: int = 0
+    mode: str = "unknown"
+    tracked_features_count: int = 0
+    consecutive_failures: int = 0
 
 
 @dataclasses.dataclass

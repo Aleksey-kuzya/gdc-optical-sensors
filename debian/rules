@@ -9,6 +9,13 @@ override_dh_virtualenv:
 	PIP_DISABLE_PIP_VERSION_CHECK=1 \
 	dh_virtualenv --python /usr/bin/python3
 
+override_dh_fixperms:
+	dh_fixperms
+	# dh_fixperms иногда снимает +x в /opt/venvs; гарантируем исполняемость entrypoint
+	if [ -f debian/gdc-optical-sensors/opt/venvs/gdc-optical-sensors/bin/gdc-optical-flow-sensor ]; then \
+		chmod 0755 debian/gdc-optical-sensors/opt/venvs/gdc-optical-sensors/bin/gdc-optical-flow-sensor; \
+	fi
+
 override_dh_dwz:
 	dh_dwz -X/opt/venvs/gdc-optical-sensors/
 

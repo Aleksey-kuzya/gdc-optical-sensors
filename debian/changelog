@@ -1,3 +1,20 @@
+gdc-optical-sensors (0.14.12-dev1) unstable; urgency=medium
+
+  feat: Enhance optical flow processing and video streaming capabilities
+
+  - Increased maximum storage size for video recordings to 8096 MB.
+  - Added new configuration options for video streaming, including mode
+    selection (RTSP or shared memory) and parameters for RTSP streaming.
+  - Implemented feature top-up logic in optical flow processing to maintain
+    feature tracking stability.
+  - Introduced a close method in the MailBox class to ensure proper cleanup of
+    multiprocessing queues.
+  - Improved error handling and logging in the optical flow loop and process
+    management.
+
+ -- Letat Uletat <letat@uletat.com>  Sat, 13 Dec 2025 14:30:00 +0300
+
+
 gdc-optical-sensors (0.14.11-4) unstable; urgency=medium
 
   * optical flow algorithm has been reworked to be more stable and accurate.

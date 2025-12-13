@@ -27,17 +27,35 @@ class VideoInputConfig(BaseModel):
 class VideoRecordingConfig(BaseModel):
     """Video recording configuration."""
 
-    enabled: bool = True
+    enabled: bool = False
     output_directory: str = "/media/gdc-optical-sensors/data"
-    max_storage_size_mb: int = 30  # Maximum storage size in MB
+    max_storage_size_mb: int = 8096  # Maximum storage size in MB
     color_format: str = "NV12"
 
 
 class VideoStreamConfig(BaseModel):
     """Video output configuration."""
 
+    enabled: bool = Field(
+        default=False,
+        description="Включить процесс видеострима (Sib5xVideoStream) и публикацию потока наружу.",
+    )
+    mode: str = Field(
+        default="rtsp",
+        description="Куда выводить видеопоток: 'shm' (shmsink) или 'rtsp' (publish в mediamtx через rtspclientsink)",
+    )
     socket_path: str = "/tmp/gst_shm_stream"
     dst_fps: int = 60
+    max_lag_s: float = Field(
+        default=0.5,
+        description="Максимально допустимый лаг кадра (сек) относительно текущего времени; при превышении будет лог и сброс накопившейся очереди.",
+    )
+
+    # RTSP publish (mode='rtsp')
+    rtsp_url: str = "rtsp://192.168.144.14:8554/optical"
+    rtsp_protocols: str = "udp"
+    h264_bitrate: int = 250_000  # bits/s
+    h264_gop: int = 60
 
 
 class OpticalFlowKernelConfig(BaseModel):

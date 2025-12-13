@@ -5,6 +5,9 @@ case "$1" in
   configure)
     VENV_DIR="/opt/venvs/gdc-optical-sensors"
 
+    # гарантируем исполняемость CLI entrypoint (иногда права теряются при сборке/доставке)
+    chmod 0755 "$VENV_DIR/bin/gdc-optical-flow-sensor" 2>/dev/null || true
+
     # найдём site-packages внутри venv без вызова сложных тулов
     VENV_SITE=""
     for d in "$VENV_DIR"/lib/python*/site-packages; do

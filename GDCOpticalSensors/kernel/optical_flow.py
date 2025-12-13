@@ -42,6 +42,16 @@ class OpticalFlow:
             60  # Интервал поиска новых features (кадры)
         )
 
+        # Частичный добор (top-up) features: добавляем новые к выжившим,
+        # чтобы избежать полного re-init при деградации трекинга.
+        # Важно: добавленные на текущем кадре точки используются со следующего кадра
+        # (так как для текущего кадра нет соответствий из prev).
+        self.feature_topup_enabled = True
+        self.feature_target_count = 100  # целевое число треков (после LK)
+        self.feature_topup_min_count = 60  # если меньше — пытаемся додетектить
+        self.feature_topup_max_add = 40  # максимум добавляемых точек за кадр
+        self.feature_topup_min_distance_px = 12  # радиус маски вокруг текущих
+
         # Система буферизации для стабильной частоты кадров
         self.flow_history = []  # История последних результатов flow
         self.max_history_size = 10  # Максимальный размер истории
@@ -71,6 +81,41 @@ class OpticalFlow:
         )
 
         self.logger = get_logger("OpticalFlow")
+
+    def _topup_features(
+        self,
+        image_grey: np.ndarray,
+        existing_points: Optional[np.ndarray],
+        feature_params: dict,
+        add_max: int,
+    ) -> Optional[np.ndarray]:
+        """
+        Додетектить новые points на текущем кадре и вернуть массив (M,1,2).
+        Использует mask вокруг existing_points, чтобы не дублировать точки.
+        """
+        if add_max <= 0:
+            return None
+
+        h, w = image_grey.shape[:2]
+        mask = np.full((h, w), 255, dtype=np.uint8)
+
+        if existing_points is not None and len(existing_points) > 0:
+            pts = existing_points.reshape(-1, 2)
+            r = int(
+                max(
+                    2,
+                    self.feature_topup_min_distance_px,
+                    int(feature_params.get("minDistance", 10)),
+                )
+            )
+            for x, y in pts:
+                cv2.circle(mask, (int(x), int(y)), r, 0, -1)
+
+        # Детектим максимум add_max новых точек
+        params = dict(feature_params)
+        params["maxCorners"] = int(min(int(params.get("maxCorners", add_max)), add_max))
+        new_pts = cv2.goodFeaturesToTrack(image_grey, mask=mask, **params)
+        return new_pts
 
     def _add_to_history(self, flow_x: float, flow_y: float, dt: float):
         """Добавляет результат в историю flow"""
@@ -247,7 +292,7 @@ class OpticalFlow:
             )
             self.tracked_features = corners0
             self.feature_lifetime = 0
-            self.logger.info(
+            self.logger.debug(
                 "Searching for new features, "
                 f"found: {len(corners0) if corners0 is not None else 0}"
             )
@@ -386,6 +431,32 @@ class OpticalFlow:
             # Сбрасываем счетчики неудач при успешном трекинге
             self.consecutive_failures = 0
             self.feature_recovery_counter = 0
+
+            # Частичный добор features: если треков мало, додетектим новые на
+            # текущем кадре (self.prev_image уже обновлён на curr_image_grey).
+            if (
+                self.feature_topup_enabled
+                and len(self.tracked_features) < self.feature_topup_min_count
+            ):
+                need = self.feature_target_count - len(self.tracked_features)
+                add_max = int(min(self.feature_topup_max_add, max(0, need)))
+                if add_max > 0:
+                    new_pts = self._topup_features(
+                        self.prev_image,
+                        self.tracked_features,
+                        feature_params,
+                        add_max,
+                    )
+                    if new_pts is not None and len(new_pts) > 0:
+                        # Мержим: старые (выжившие) + новые (для следующего кадра)
+                        self.tracked_features = np.vstack(
+                            [self.tracked_features, new_pts]
+                        )
+                        self.logger.debug(
+                            "Top-up features: +{0}, total={1}".format(
+                                len(new_pts), len(self.tracked_features)
+                            )
+                        )
         else:
             # Если не удалось отследить features, пытаемся использовать
             # fallback
@@ -433,8 +504,6 @@ class OpticalFlow:
 
         # Compute flow vectors and reshape to (N, 2)
         flow_vectors = (good_new - good_old).reshape(-1, 2)
-
-        pass
 
         # print out shape of flow vectors
         self.logger.debug(
