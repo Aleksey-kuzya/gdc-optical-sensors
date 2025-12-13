@@ -1,3 +1,15 @@
+gdc-optical-sensors (0.14.13-dev0) unstable; urgency=medium
+
+  fix: Update vehicle armed state check in flight controller
+
+  - Refactored the logic for determining if the vehicle is armed by using
+    bitwise operations on the base_mode attribute.
+  - Removed redundant checks for specific base_mode values to streamline the
+    code.
+
+ -- Letat Uletat <letat@uletat.com>  Sat, 13 Dec 2025 17:10:00 +0300
+
+
 gdc-optical-sensors (0.14.12-dev1) unstable; urgency=medium
 
   feat: Enhance optical flow processing and video streaming capabilities

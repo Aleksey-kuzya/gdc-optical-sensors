@@ -152,12 +152,10 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
 
             # Check is vehicle is armed or disarmed
             if hasattr(msg, "base_mode"):
-                if msg.base_mode == 209:
+                if msg.base_mode & 0x80:
                     armed = True
-                elif msg.base_mode == 81:
-                    armed = False
                 else:
-                    return
+                    armed = False
 
                 if armed != self._armed:
                     self._armed = armed
