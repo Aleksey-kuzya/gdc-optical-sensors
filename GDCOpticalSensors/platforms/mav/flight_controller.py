@@ -148,6 +148,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Handler heartbeat message from flight controller."""
         valid_id = mavutil.mavlink.MAVLINK_MSG_ID_HEARTBEAT
         if hasattr(msg, "id") and msg.id == valid_id:
+            sysid = msg.get_srcSystem()
+            compid = msg.get_srcComponent()
+            if sysid != 1 and compid != 1:
+                return
+
             self._fc_online_last_time_s = time.time()
 
             # Check is vehicle is armed or disarmed
