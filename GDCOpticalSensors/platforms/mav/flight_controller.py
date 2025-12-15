@@ -150,7 +150,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         if hasattr(msg, "id") and msg.id == valid_id:
             sysid = msg.get_srcSystem()
             compid = msg.get_srcComponent()
-            if sysid != 1 and compid != 1:
+            if sysid != 1 or compid != 1:
                 return
 
             self._fc_online_last_time_s = time.time()
