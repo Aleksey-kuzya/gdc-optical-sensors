@@ -1,8 +1,15 @@
+gdc-optical-sensors (0.14.16-dev0) unstable; urgency=medium
+
+  feat: change rtsp target to local mediamtx server
+
+ -- Letat Uletat <letat@uletat.com>  Sun, 15 Dec 2025 12:15:00 +0300
+
+
 gdc-optical-sensors (0.14.15-dev0) unstable; urgency=medium
 
   fix: fix filter for heartbeat from drone
 
- -- Letat Uletat <letat@uletat.com>  Sun, 14 Dec 2025 14:10:00 +0300
+ -- Letat Uletat <letat@uletat.com>  Sun, 15 Dec 2025 12:10:00 +0300
 
 
 gdc-optical-sensors (0.14.14-dev0) unstable; urgency=medium

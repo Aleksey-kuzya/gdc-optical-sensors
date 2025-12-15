@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "GDCOpticalSensors"
-version = "0.14.15"
+version = "0.14.16"
 dependencies = [
     "aiofiles",
     "pydantic",

@@ -37,8 +37,8 @@ class VideoStreamConfig(BaseModel):
     """Video output configuration."""
 
     enabled: bool = Field(
-        default=False,
-        description="Включить процесс видеострима (Sib5xVideoStream) и публикацию потока наружу.",
+        default=True,
+        description="Включить процесс видеострима (Sib5xVideoStream) и публикацию потока в mediamtx.",
     )
     mode: str = Field(
         default="rtsp",
@@ -52,7 +52,7 @@ class VideoStreamConfig(BaseModel):
     )
 
     # RTSP publish (mode='rtsp')
-    rtsp_url: str = "rtsp://192.168.144.14:8554/optical"
+    rtsp_url: str = "rtsp://127.0.0.1:8554/optical"
     rtsp_protocols: str = "udp"
     h264_bitrate: int = 250_000  # bits/s
     h264_gop: int = 60
