@@ -1,3 +1,17 @@
+gdc-optical-sensors (0.15.0-dev1) unstable; urgency=medium
+
+  feat: Add illumination quality assessment and configuration
+
+  - Introduced IlluminationQualityConfig for dynamic quality assessment based
+    on lighting conditions.
+  - Implemented compute_illum_quality function to evaluate frame quality using
+    NV12 Y-plane metrics.
+  - Updated optical flow processing to utilize the new quality assessment,
+    allowing for dynamic quality adjustments based on illumination.
+
+ -- Letat Uletat <letat@uletat.com>  Sun, 17 Dec 2025 15:07:00 +0300
+
+
 gdc-optical-sensors (0.14.16-dev0) unstable; urgency=medium
 
   feat: change rtsp target to local mediamtx server

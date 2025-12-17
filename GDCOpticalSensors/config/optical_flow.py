@@ -38,17 +38,26 @@ class VideoStreamConfig(BaseModel):
 
     enabled: bool = Field(
         default=True,
-        description="Включить процесс видеострима (Sib5xVideoStream) и публикацию потока в mediamtx.",
+        description=(
+            "Включить процесс видеострима (Sib5xVideoStream) "
+            "и публикацию потока в mediamtx."
+        ),
     )
     mode: str = Field(
         default="rtsp",
-        description="Куда выводить видеопоток: 'shm' (shmsink) или 'rtsp' (publish в mediamtx через rtspclientsink)",
+        description=(
+            "Куда выводить видеопоток: 'shm' (shmsink) или 'rtsp' (publish в "
+            "mediamtx через rtspclientsink)"
+        ),
     )
     socket_path: str = "/tmp/gst_shm_stream"
     dst_fps: int = 60
     max_lag_s: float = Field(
         default=0.5,
-        description="Максимально допустимый лаг кадра (сек) относительно текущего времени; при превышении будет лог и сброс накопившейся очереди.",
+        description=(
+            "Максимально допустимый лаг кадра (сек) относительно текущего "
+            "времени; при превышении будет лог и сброс накопившейся очереди."
+        ),
     )
 
     # RTSP publish (mode='rtsp')
@@ -56,6 +65,115 @@ class VideoStreamConfig(BaseModel):
     rtsp_protocols: str = "udp"
     h264_bitrate: int = 250_000  # bits/s
     h264_gop: int = 60
+
+
+class IlluminationQualityConfig(BaseModel):
+    """Параметры оценки освещённости (illum_quality) по NV12 Y-плоскости."""
+
+    roi_frac: float = Field(
+        default=0.7,
+        ge=0.1,
+        le=1.0,
+        description="Доля центра кадра (0..1) для анализа освещённости.",
+    )
+    subsample: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        description=(
+            "Субдискретизация по пикселям (1=без, 2=каждый 2-й и т.д.)."
+        ),
+    )
+
+    # Пороги клиппинга в видеодиапазоне (часто после декодера: 16..235)
+    t_dark: int = Field(
+        default=20,
+        ge=0,
+        le=255,
+        description=(
+            "Порог тёмных пикселей (Y<=t_dark считается тенью/клиппингом)."
+        ),
+    )
+    t_bright: int = Field(
+        default=231,
+        ge=0,
+        le=255,
+        description=(
+            "Порог ярких пикселей (Y>=t_bright считается светом/клиппингом)."
+        ),
+    )
+
+    # Целевой уровень яркости (медиана) и допуск
+    mid_target: int = Field(
+        default=126,
+        ge=0,
+        le=255,
+        description=(
+            "Целевая медиана яркости (P50) для нормальной освещённости."
+        ),
+    )
+    mid_tol: int = Field(
+        default=90,
+        ge=1,
+        le=255,
+        description=(
+            "Допуск отклонения медианы от mid_target (чем больше, тем мягче)."
+        ),
+    )
+
+    # Допустимые доли клиппинга
+    dark_tol: float = Field(
+        default=0.20,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Максимально допустимая доля тёмных пикселей "
+            "(иначе quality падает)."
+        ),
+    )
+    bright_tol: float = Field(
+        default=0.05,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Максимально допустимая доля ярких пикселей "
+            "(иначе quality падает)."
+        ),
+    )
+
+
+class QualityConfig(BaseModel):
+    """Настройки качества (поле quality), публикуемого в FC."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Включить динамический расчёт quality по освещённости.",
+    )
+    static_value: int = Field(
+        default=245,
+        ge=0,
+        le=255,
+        description=(
+            "Константный quality, если enabled=false (и для режима suspend)."
+        ),
+    )
+
+    ema_alpha: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description="Коэффициент EMA для сглаживания illum_quality.",
+    )
+    ema_initial: float = Field(
+        default=245.0,
+        description=(
+            "Начальное значение EMA для illum_quality при старте процесса."
+        ),
+    )
+
+    illumination: IlluminationQualityConfig = Field(
+        default_factory=IlluminationQualityConfig
+    )
 
 
 class OpticalFlowKernelConfig(BaseModel):
@@ -68,6 +186,7 @@ class OpticalFlowKernelConfig(BaseModel):
     video_recording: VideoRecordingConfig = Field(
         default_factory=VideoRecordingConfig
     )
+    quality: QualityConfig = Field(default_factory=QualityConfig)
 
 
 class MavLinkFCConfig(BaseModel):
@@ -126,9 +245,13 @@ class RangefinderSwitchConfig(BaseModel):
 
     enabled: bool = False
     switch_to_uart_threshold_cm: int = 500  # > 5м -> UART лидар
-    switch_to_mav_threshold_cm: int = 500   # < 5м -> MAVLink лидар
-    hysteresis_cm: int = 50  # Гистерезис для предотвращения частых переключений
-    mav_timeout_ms: int = 1000  # Если MAV лидар не шлёт данные дольше - используем UART
+    switch_to_mav_threshold_cm: int = 500  # < 5м -> MAVLink лидар
+    hysteresis_cm: int = (
+        50  # Гистерезис для предотвращения частых переключений
+    )
+    mav_timeout_ms: int = (
+        1000  # Если MAV лидар не шлёт данные дольше - используем UART
+    )
 
 
 class RangefinderFusionConfig(BaseModel):
@@ -137,7 +260,8 @@ class RangefinderFusionConfig(BaseModel):
 
     Идея:
     - ниже blend_start_cm используем short-range (обычно OF/MAV);
-    - в диапазоне [blend_start_cm; blend_end_cm] плавно переходим на long-range (Lidar2000);
+    - в диапазоне [blend_start_cm; blend_end_cm] плавно переходим на long-range
+      (Lidar2000);
     - выше short_range_off_cm short-range полностью игнорируется.
     """
 
@@ -147,14 +271,17 @@ class RangefinderFusionConfig(BaseModel):
     short_range_off_cm: int = 850
 
     # Таймауты "свежести" по источникам. Если =0, берём selector.max_age_ms.
-    # Важно: long-range обычно низкочастотный, поэтому по умолчанию даём ему больший TTL.
+    # Важно: long-range обычно низкочастотный, поэтому по умолчанию даём ему
+    # больший TTL.
     short_max_age_ms: int = 0
     long_max_age_ms: int = 5000
 
-    # В зоне смешивания, если один из источников протух — не смешиваем, берём доступный.
+    # В зоне смешивания, если один из источников протух — не смешиваем, берём
+    # доступный.
     require_both_for_blend: bool = True
 
-    # Отладочный вывод одной строкой фиксированной длины (обновляется через '\r')
+    # Отладочный вывод одной строкой фиксированной длины (обновляется через
+    # '\r')
     debug_line_enabled: bool = False
     debug_line_period_ms: int = 200
     debug_line_width: int = 160
@@ -168,8 +295,12 @@ class RangefinderConfig(BaseModel):
     )
     lidar2000: Lidar2000Config = Field(default_factory=Lidar2000Config)
     mav_gpio: MavLidarGpioConfig = Field(default_factory=MavLidarGpioConfig)
-    switcher: RangefinderSwitchConfig = Field(default_factory=RangefinderSwitchConfig)
-    fusion: RangefinderFusionConfig = Field(default_factory=RangefinderFusionConfig)
+    switcher: RangefinderSwitchConfig = Field(
+        default_factory=RangefinderSwitchConfig
+    )
+    fusion: RangefinderFusionConfig = Field(
+        default_factory=RangefinderFusionConfig
+    )
 
 
 class Config(BaseModel):

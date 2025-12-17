@@ -15,11 +15,12 @@ from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.core.base.process import Process
 from GDCOpticalSensors.core.logger import get_logger
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
+from GDCOpticalSensors.kernel.quality import compute_illum_quality
+from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
 from GDCOpticalSensors.platforms.mav.flight_controller import (
     MavLinkFlightController,
 )
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
-from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
 from GDCOpticalSensors.platforms.types.data import (
     CommandType,
     OpticalFlowData,
@@ -58,6 +59,7 @@ def optical_flow_loop(
     width = config.video_input.width
     height = config.video_input.height
     fps = config.video_input.dst_fps
+    qcfg = config.quality
 
     # Open optical flow
     of = OpticalFlow()
@@ -70,11 +72,20 @@ def optical_flow_loop(
     debug_period_s = 2
     start_time = time.perf_counter()
     suspended = True
+
+    # quality: либо динамика по освещённости, либо константа из конфига
+    static_quality: int = int(qcfg.static_value)
+
+    # EMA для сглаживания illum_quality (избегаем дёрганья от AEC/мерцания)
+    illum_q_ema: float = float(qcfg.ema_initial)
+    illum_ema_alpha: float = float(qcfg.ema_alpha)
+    illum_cfg = qcfg.illumination
+
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
             # timestamp_ns: используем для синхронизации/видеострима/логов (ns)
-            optical_flow_received_timestamp_ns = time.perf_counter_ns()
+            of_received_timestamp_ns = time.perf_counter_ns()
             # capture_time_s: используем для dt внутри optical flow (seconds)
             capture_time_s = time.perf_counter()
 
@@ -105,30 +116,27 @@ def optical_flow_loop(
                     flow_comp_m_x=0,
                     flow_comp_m_y=0,
                     ground_distance=0,
-                    quality=245,
+                    quality=static_quality,
                 )
                 msg = Message(
                     "optical_flow_camera",
                     data,
-                    optical_flow_received_timestamp_ns,
+                    of_received_timestamp_ns,
                 )
                 mailbox.put_output(msg)
 
-                # Keep video stream/recorder alive in suspend: send raw frame with
-                # zero flow and empty vectors.
-                should_send_stream = (
-                    config.video_output_enable
-                    and (
-                        getattr(config.video_output, "enabled", True)
-                        or config.video_recording.enabled
-                    )
+                # Keep video stream/recorder alive in suspend: send raw frame
+                # with zero flow and empty vectors.
+                should_send_stream = config.video_output_enable and (
+                    getattr(config.video_output, "enabled", True)
+                    or config.video_recording.enabled
                 )
                 if should_send_stream:
                     mailbox.put_output(
                         Message(
                             "optical_flow_stream",
                             OpticalFlowStreamData(
-                                timestamp_ns=optical_flow_received_timestamp_ns,
+                                timestamp_ns=of_received_timestamp_ns,
                                 frame=frame,
                                 roll_vector=roll_vector,
                                 pitch_vector=pitch_vector,
@@ -136,10 +144,10 @@ def optical_flow_loop(
                                 flow_vectors_x=np.array([]),
                                 flow_vectors_y=np.array([]),
                                 dt_s=0.0,
-                                quality=245,
+                                quality=static_quality,
                                 mode="suspend",
                             ),
-                            optical_flow_received_timestamp_ns,
+                            of_received_timestamp_ns,
                         )
                     )
                 continue
@@ -167,9 +175,14 @@ def optical_flow_loop(
             dt_s = float(_dt) if _dt is not None else 0.0
 
             # Определяем режим и качество (для FC/логов/диагностики)
-            features_count = int(len(flow_points)) if hasattr(flow_points, "__len__") else 0
+            features_count = (
+                int(len(flow_points)) if hasattr(flow_points, "__len__") else 0
+            )
             fallback_status = of.get_fallback_status()
-            is_fallback = features_count == 0 and fallback_status.get("consecutive_failures", 0) > 0
+            is_fallback = (
+                features_count == 0
+                and fallback_status.get("consecutive_failures", 0) > 0
+            )
             if dt_s <= 1e-6 and features_count == 0:
                 mode = "init"
             elif is_fallback:
@@ -177,16 +190,31 @@ def optical_flow_loop(
             else:
                 mode = "track" if features_count > 0 else "no_features"
 
-            if mode == "track":
-                # 0..255, насыщение после ~100 точек
-                quality = int(max(50, min(255, 255 * min(1.0, features_count / 100.0))))
-            elif mode == "fallback":
-                quality = 10
+            if qcfg.enabled:
+                # Вычисляем качество освещённости из NV12 Y-плоскости
+                illum_q_raw = compute_illum_quality(
+                    frame,
+                    height,
+                    width,
+                    roi_frac=float(illum_cfg.roi_frac),
+                    subsample=int(illum_cfg.subsample),
+                    t_dark=int(illum_cfg.t_dark),
+                    t_bright=int(illum_cfg.t_bright),
+                    mid_target=int(illum_cfg.mid_target),
+                    mid_tol=int(illum_cfg.mid_tol),
+                    dark_tol=float(illum_cfg.dark_tol),
+                    bright_tol=float(illum_cfg.bright_tol),
+                )
+                # EMA сглаживание (избегаем дёрганья от AEC/мерцания)
+                illum_q_ema = (
+                    1.0 - illum_ema_alpha
+                ) * illum_q_ema + illum_ema_alpha * illum_q_raw
+                quality = int(round(illum_q_ema))
             else:
-                quality = 0
+                quality = static_quality
 
-            # Масштабируем смещение в "скорость" через реальный dt, а не конфиговый fps
-            # (fps оставляем как fallback на случай dt=0)
+            # Масштабируем смещение в "скорость" через реальный dt, а не
+            # конфиговый fps (fps оставляем как fallback на случай dt=0)
             rate_hz = (1.0 / dt_s) if dt_s > 1e-6 else float(fps)
 
             roll_vector = of.get_roll_vector() * rate_hz / (width / 2)
@@ -206,15 +234,23 @@ def optical_flow_loop(
             msg = Message(
                 "optical_flow_camera",
                 data,
-                optical_flow_received_timestamp_ns,
+                of_received_timestamp_ns,
             )
             mailbox.put_output(msg)
+            tracked_features_count = (
+                of.get_feature_tracking_params().get(
+                    "tracked_features_count", 0
+                ),
+            )
+            consecutive_failures = (
+                fallback_status.get("consecutive_failures", 0),
+            )
 
             # data for Stats miner
             msg = Message(
                 "optical_flow_metrics",
                 OpticalFlowMetricsData(
-                    time_usec=optical_flow_received_timestamp_ns,
+                    time_usec=of_received_timestamp_ns,
                     roll_vector=roll_vector,
                     pitch_vector=pitch_vector,
                     flow_points=flow_points,
@@ -223,29 +259,22 @@ def optical_flow_loop(
                     dt_s=dt_s,
                     quality=quality,
                     mode=mode,
-                    tracked_features_count=of.get_feature_tracking_params().get(
-                        "tracked_features_count", 0
-                    ),
-                    consecutive_failures=fallback_status.get(
-                        "consecutive_failures", 0
-                    ),
+                    tracked_features_count=tracked_features_count,
+                    consecutive_failures=consecutive_failures,
                 ),
             )
             mailbox.put_output(msg)
 
             # data for video stream
-            should_send_stream = (
-                config.video_output_enable
-                and (
-                    getattr(config.video_output, "enabled", True)
-                    or config.video_recording.enabled
-                )
+            should_send_stream = config.video_output_enable and (
+                getattr(config.video_output, "enabled", True)
+                or config.video_recording.enabled
             )
             if should_send_stream:
                 msg = Message(
                     "optical_flow_stream",
                     OpticalFlowStreamData(
-                        timestamp_ns=optical_flow_received_timestamp_ns,
+                        timestamp_ns=of_received_timestamp_ns,
                         frame=frame,
                         roll_vector=roll_vector,
                         pitch_vector=pitch_vector,
@@ -256,7 +285,7 @@ def optical_flow_loop(
                         quality=quality,
                         mode=mode,
                     ),
-                    optical_flow_received_timestamp_ns,
+                    of_received_timestamp_ns,
                 )
                 mailbox.put_output(msg)
 
@@ -325,9 +354,8 @@ class Sib5xOpticalFlowLauncher:
 
         # Start video stream loop
         process_video_stream = None
-        if (
-            config.video_output_enable
-            and getattr(config.video_output, "enabled", True)
+        if config.video_output_enable and getattr(
+            config.video_output, "enabled", True
         ):
             process_video_stream = Process(
                 Sib5xVideoStream.loop,
@@ -466,7 +494,8 @@ class Sib5xOpticalFlowLauncher:
         except Exception:
             pass
 
-        # Сразу закрываем mailbox очереди в родителе, чтобы не зависнуть на mp.Queue feeder threads.
+        # Сразу закрываем mailbox очереди в родителе, чтобы не зависнуть на
+        # mp.Queue feeder threads.
         for p in (
             process_of_cam,
             process_of_upixel,
@@ -498,7 +527,9 @@ class Sib5xOpticalFlowLauncher:
         _stop_proc(process_of_cam, "optical flow camera process", timeout=1.0)
 
         # Stop UPixel optical flow process
-        _stop_proc(process_of_upixel, "upixel optical flow process", timeout=1.0)
+        _stop_proc(
+            process_of_upixel, "upixel optical flow process", timeout=1.0
+        )
 
         # Stop Lidar2000 process
         _stop_proc(process_lidar2000, "lidar2000 process", timeout=1.0)
@@ -508,11 +539,15 @@ class Sib5xOpticalFlowLauncher:
 
         # Stop video record process
         if process_video_record is not None:
-            _stop_proc(process_video_record, "video record process", timeout=1.0)
+            _stop_proc(
+                process_video_record, "video record process", timeout=1.0
+            )
 
         # Stop video stream process
         if process_video_stream is not None:
-            _stop_proc(process_video_stream, "video stream process", timeout=1.0)
+            _stop_proc(
+                process_video_stream, "video stream process", timeout=1.0
+            )
 
         # Stop stats miner process
         if process_stats_miner is not None:

@@ -13,6 +13,9 @@ from GDCOpticalSensors.core.base.mavlink import (
     ThreadingMavLinkEntry,
 )
 from GDCOpticalSensors.core.base.message import Message
+from GDCOpticalSensors.platforms.lidar.switcher import (
+    RangefinderFusionController,
+)
 from GDCOpticalSensors.platforms.mav.pymavlink import PyMavLinkEntry
 from GDCOpticalSensors.platforms.types.data import (
     CommandType,
@@ -21,7 +24,6 @@ from GDCOpticalSensors.platforms.types.data import (
     PressureData,
     RangefinderData,
 )
-from GDCOpticalSensors.platforms.lidar.switcher import RangefinderFusionController
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -47,7 +49,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._config = OpticalFlowSyncConfigManager.load()
 
         # Контроллер fusion дальномеров (short/long)
-        self._rangefinder_controller = RangefinderFusionController(self._config)
+        self._rangefinder_controller = RangefinderFusionController(
+            self._config
+        )
 
     def open(self):
         """Open the connection to the flight controller."""
@@ -194,7 +198,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             flow_comp_m_x=0,
             flow_comp_m_y=0,
             ground_distance=0,
-            quality=245,
+            quality=msg.get_data().quality,
         )
         self._conn.mav.send(msg_to_mavlink)
 
@@ -202,35 +206,49 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Обработка сообщений от нескольких дальномеров."""
         candidate = msg.get_data()
 
-        # Проверяем, является ли это кортежем (RangefinderData, оригинальное_MAVLink_сообщение)
-        # от optical flow устройства
+        # Проверяем, является ли это кортежем (RangefinderData,
+        # оригинальное_MAVLink_сообщение) от optical flow устройства
         original_mav_msg = None
         if isinstance(candidate, tuple) and len(candidate) == 2:
             data, original_mav_msg = candidate
             if not isinstance(data, RangefinderData):
-                # Если первый элемент не RangefinderData, попробуем конвертировать
-                data = self._rangefinder_from_mavlink(candidate[0], msg.get_timestamp())
+                # Если первый элемент не RangefinderData, попробуем
+                # конвертировать
+                data = self._rangefinder_from_mavlink(
+                    candidate[0], msg.get_timestamp()
+                )
         elif isinstance(candidate, RangefinderData):
             data = candidate
         else:
             # Если это уже готовое MAVLink сообщение (старый формат)
-            if hasattr(candidate, "msgname") and candidate.msgname == "DISTANCE_SENSOR":
-                original_mav_msg = candidate
-            data = self._rangefinder_from_mavlink(candidate, msg.get_timestamp())
+            if (
+                hasattr(candidate, "msgname")
+                and candidate.msgname == "DISTANCE_SENSOR"
+            ):
+                original_mav_msg = candidate  # noqa: F841
+            data = self._rangefinder_from_mavlink(
+                candidate, msg.get_timestamp()
+            )
 
         if data is None:
-            self.logger.warning("Не удалось извлечь RangefinderData из сообщения")
+            self.logger.warning(
+                "Не удалось извлечь RangefinderData из сообщения"
+            )
             return
 
         # Используем контроллер fusion дальномеров
-        selected = self._rangefinder_controller.handle_data(data, msg.get_timestamp())
+        selected = self._rangefinder_controller.handle_data(
+            data, msg.get_timestamp()
+        )
         if selected is None:
             return
 
         # Отправляем выбранные данные
         self._send_rangefinder(selected)
 
-    def _calculate_min_max_distances(self, data: RangefinderData) -> tuple[int, int]:
+    def _calculate_min_max_distances(
+        self, data: RangefinderData
+    ) -> tuple[int, int]:
         """Ограничивает min/max до uint16 согласно MAVLink."""
         min_distance = max(0, min(65535, int(data.min_distance_cm)))
         max_distance = max(0, min(65535, int(data.max_distance_cm)))
@@ -274,20 +292,25 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
     def _send_rangefinder(self, data: RangefinderData):
         try:
             # Ограничиваем time_boot_ms до uint32 (0..4294967295)
-            # Если time_usec очень большой (абсолютное время), используем остаток от деления
+            # Если time_usec очень большой (абсолютное время), используем
+            # остаток от деления
             time_boot_ms_raw = data.time_usec // 1000
             # Используем битовую маску для uint32
             time_boot_ms = time_boot_ms_raw & 0xFFFFFFFF
             if time_boot_ms < 0:
                 time_boot_ms = 0
 
-            min_distance, max_distance = self._calculate_min_max_distances(data)
+            min_distance, max_distance = self._calculate_min_max_distances(
+                data
+            )
             current_distance = max(0, min(65535, int(data.distance_cm)))
 
             # Ограничиваем остальные параметры
             sensor_type = max(0, min(255, int(data.sensor_type)))
             sensor_id = max(0, min(255, int(data.sensor_id)))
-            orientation = max(0, min(360, int(data.orientation)))  # MAV_SENSOR_ORIENTATION
+            orientation = max(
+                0, min(360, int(data.orientation))
+            )  # MAV_SENSOR_ORIENTATION
             covariance = max(0, min(255, int(data.covariance)))
 
             self._conn.mav.distance_sensor_send(
@@ -303,9 +326,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         except Exception as e:  # noqa: BLE001
             self.logger.error(
                 "Не удалось отправить дальномер: %s. "
-                "Данные: time_usec=%s, time_boot_ms_raw=%s, distance_cm=%s, min=%s, max=%s",
-                e, data.time_usec, data.time_usec // 1000, data.distance_cm,
-                data.min_distance_cm, data.max_distance_cm
+                "Данные: time_usec=%s, time_boot_ms_raw=%s, "
+                "distance_cm=%s, min=%s, max=%s",
+                e,
+                data.time_usec,
+                data.time_usec // 1000,
+                data.distance_cm,
+                data.min_distance_cm,
+                data.max_distance_cm,
             )
 
     @MavLinkEntry.callback(5.0, False)
