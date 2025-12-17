@@ -1,3 +1,16 @@
+gdc-optical-sensors (0.15.1-dev0) unstable; urgency=medium
+
+  Add enable/disable config for lidars
+
+  - Introduced 'enabled' flag in MavLinkOFConfig for optional optical flow
+    processing.
+  - Updated optical flow launcher to conditionally start processes based on
+    configuration flags.
+  - Improved logging for feature flag statuses during the launch process.
+
+ -- Letat Uletat <letat@uletat.com>  Sun, 17 Dec 2025 18:20:00 +0300
+
+
 gdc-optical-sensors (0.15.0-dev1) unstable; urgency=medium
 
   feat: Add illumination quality assessment and configuration

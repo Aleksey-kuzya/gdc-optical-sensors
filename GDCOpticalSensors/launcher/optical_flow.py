@@ -325,8 +325,19 @@ class Sib5xOpticalFlowLauncher:
         logger = get_logger("Launcher")
         logger.info("Optical Flow service starting...")
 
-        # Load configuration
-        config = OpticalFlowSyncConfigManager.load().kernel
+        # Load configuration (full config for checking enabled flags)
+        config_full = OpticalFlowSyncConfigManager.load()
+        config = config_full.kernel
+
+        # Feature flags
+        of_upixel_enabled = getattr(config_full.of, "enabled", True)
+        lidar2000_enabled = config_full.rangefinder.lidar2000.enabled
+
+        logger.info(
+            "Feature flags: of_upixel=%s, lidar2000=%s",
+            of_upixel_enabled,
+            lidar2000_enabled,
+        )
 
         # Create session directory manager
         session_manager = None
@@ -389,25 +400,33 @@ class Sib5xOpticalFlowLauncher:
             logger.fatal("Flight controller process not started")
             return 3
 
-        # Start UPixel optical flow process
-        process_of_upixel = Process(
-            MavLinkOpticalFlow._process_loop,
-            "of-upixel-process",
-        )
-        process_of_upixel.start()
-        if not process_of_upixel.wait_is_started():
-            logger.fatal("IPixel optical flow process not started")
-            return 3
+        # Start UPixel optical flow process (MAVLink OF over UART)
+        process_of_upixel = None
+        if of_upixel_enabled:
+            process_of_upixel = Process(
+                MavLinkOpticalFlow._process_loop,
+                "of-upixel-process",
+            )
+            process_of_upixel.start()
+            if not process_of_upixel.wait_is_started():
+                logger.fatal("UPixel optical flow process not started")
+                return 3
+        else:
+            logger.info("UPixel optical flow process disabled by config")
 
         # Start Lidar2000 process (UART long-range rangefinder)
-        process_lidar2000 = Process(
-            lidar2000_loop,
-            "lidar2000-process",
-        )
-        process_lidar2000.start()
-        if not process_lidar2000.wait_is_started():
-            logger.fatal("Lidar2000 process not started")
-            return 3
+        process_lidar2000 = None
+        if lidar2000_enabled:
+            process_lidar2000 = Process(
+                lidar2000_loop,
+                "lidar2000-process",
+            )
+            process_lidar2000.start()
+            if not process_lidar2000.wait_is_started():
+                logger.fatal("Lidar2000 process not started")
+                return 3
+        else:
+            logger.info("Lidar2000 process disabled by config")
 
         # Start camera optical flow process
         process_of_cam = Process(
@@ -431,8 +450,10 @@ class Sib5xOpticalFlowLauncher:
             mail.register_mailbox(process_video_record.get_mailbox())
         mail.register_mailbox(process_fc.get_mailbox())
         mail.register_mailbox(process_of_cam.get_mailbox())
-        mail.register_mailbox(process_of_upixel.get_mailbox())
-        mail.register_mailbox(process_lidar2000.get_mailbox())
+        if process_of_upixel is not None:
+            mail.register_mailbox(process_of_upixel.get_mailbox())
+        if process_lidar2000 is not None:
+            mail.register_mailbox(process_lidar2000.get_mailbox())
 
         if process_stats_miner is not None:
             mail.subscribe(
@@ -475,10 +496,14 @@ class Sib5xOpticalFlowLauncher:
         should_run = True
         try:
             while should_run:
+                # Core processes (always required)
                 should_run &= process_of_cam.is_started()
                 should_run &= process_fc.is_started()
-                should_run &= process_of_upixel.is_started()
-                should_run &= process_lidar2000.is_started()
+                # Optional processes (only check if enabled)
+                if process_of_upixel is not None:
+                    should_run &= process_of_upixel.is_started()
+                if process_lidar2000 is not None:
+                    should_run &= process_lidar2000.is_started()
                 time.sleep(1)
             else:
                 logger.fatal(

@@ -197,8 +197,17 @@ class MavLinkFCConfig(BaseModel):
 
 
 class MavLinkOFConfig(BaseModel):
-    """MavLink configuration."""
+    """
+    Настройки MAVLink OF (внешний UART-датчик optical flow / rangefinder).
+    """
 
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить процесс of-upixel-process (чтение OPTICAL_FLOW / "
+            "DISTANCE_SENSOR по UART). При false процесс не стартует."
+        ),
+    )
     name: str = "of"
     # temporary disable and set random path to serial
     device: Tuple[str, int] = ("/dev/ttyS9", 115200)
