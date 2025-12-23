@@ -209,6 +209,12 @@ class RangefinderFusionController:
         w = self._compute_blend_weight(l_cm)
         return fused, w
 
+    def get_latest_readings(self) -> tuple[Optional[int], Optional[int]]:
+        """Возвращает последние показания дальномеров (short, long)."""
+        short_dist = int(self._short.data.distance_cm) if self._short else None
+        long_dist = int(self._long.data.distance_cm) if self._long else None
+        return short_dist, long_dist
+
     def _debug_line(
         self,
         *,
@@ -297,6 +303,11 @@ class RangefinderFusionController:
         if not self._is_quality_ok(data) or data.distance_cm == 0:
             return None
 
+        # Игнорируем long-range меньше заданного порога (считаем их ненадежными)
+        long_min_valid = getattr(self._cfg_fusion, "long_min_valid_cm", 300)
+        if src == "long" and data.distance_cm < long_min_valid:
+            return None
+
         if src == "short":
             self._short = _TimedRange(data=data, arrival_ts=arrival_ts)
         elif src == "long":
@@ -352,9 +363,12 @@ class RangefinderFusionController:
             # Определяем причину перехода
             reason = self._get_mode_change_reason(prev, mode, short_ok, long_ok)
             
+            # Более подробный лог перехода в одну строку с фиксированной шириной
             self.logger.info(
-                "RF mode change: %s -> %s | S=%scm (age=%sms, max=%dms, fresh=%s) "
-                "L=%scm (age=%sms, max=%dms, fresh=%s) OUT=%scm | reason: %s",
+                "RF MODE CHANGE: %-7s -> %-7s | "
+                "Short: %4s (age=%4s/%4d ms, fresh=%s) | "
+                "Long: %4s (age=%4s/%4d ms, fresh=%s) | "
+                "Out: %4s | Reason: %s",
                 prev,
                 mode,
                 s_cm,

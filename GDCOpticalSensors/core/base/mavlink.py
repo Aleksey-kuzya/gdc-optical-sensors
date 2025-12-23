@@ -236,14 +236,15 @@ class MavLinkEntry:
                     try:
                         descr.callback()
                     except Exception as e:
-                        self.logger.fatal(
+                        self.logger.error(
                             "Error in callback {0}: {1}".format(
                                 callback_name,
                                 e,
                             ),
                         )
-                        self._stop_event.set()
-                        break
+                        # Не останавливаем цикл из-за ошибки в одном колбэке
+                        # self._stop_event.set()
+                        # break
 
             tic += 1
             time.sleep(next(sleeper))

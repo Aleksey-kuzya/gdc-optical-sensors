@@ -1,3 +1,19 @@
+gdc-optical-sensors (0.15.3-dev0) unstable; urgency=medium
+
+  Enhance MAVLink rangefinder logging and error handling
+
+  - Updated MavLinkEntry to log errors from callbacks as warnings instead of
+    fatal errors, allowing the system to continue running despite callback
+    failures.
+  - Added a new method in RangefinderFusionController to retrieve the latest
+    distance readings from short and long rangefinders.
+  - Improved logging format for rangefinder status changes to provide clearer
+    output.
+  - Implemented filtering for unreliable long-range readings below 3 meters.
+
+ -- Letat Uletat <letat@uletat.com>  Tue, 23 Dec 2025 16:45:00 +0300
+
+
 gdc-optical-sensors (0.15.2-dev0) unstable; urgency=medium
 
   Implement reconnect functionality for MAVLink connections

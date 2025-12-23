@@ -116,6 +116,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             2,
             self._optical_flow_control_callback,
         )
+        self.add_callback(
+            "rangefinder_status_log",
+            2,
+            self._log_rangefinder_status,
+        )
 
     @classmethod
     def get_config(cls) -> Dict[str, Any]:
@@ -247,6 +252,49 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
 
         if msg_type in ["optical_flow", "optical_flow_camera"]:
             self._process_optical_flow_message(msg)
+
+    def _log_rangefinder_status(self):
+        """Log rangefinder status periodically."""
+        try:
+            # Получаем последние данные
+            short_tr = self._rangefinder_controller._short
+            long_tr = self._rangefinder_controller._long
+            mode = self._rangefinder_controller._last_mode
+            
+            now = time.perf_counter()
+            
+            # Данные short
+            if short_tr:
+                s_age_ms = int((now - short_tr.arrival_ts) * 1000)
+                s_dist = int(short_tr.data.distance_cm)
+                s_dist_str = f"{s_dist}"
+                s_age_str = f"{s_age_ms}"
+            else:
+                s_dist_str = "----"
+                s_age_str = "----"
+
+            # Данные long
+            if long_tr:
+                l_age_ms = int((now - long_tr.arrival_ts) * 1000)
+                l_dist = int(long_tr.data.distance_cm)
+                l_dist_str = f"{l_dist}"
+                l_age_str = f"{l_age_ms}"
+            else:
+                l_dist_str = "----"
+                l_age_str = "----"
+
+            self.logger.info(
+                "RF STATUS: Mode: %-7s | "
+                "Short: %4s (age=%4s ms) | "
+                "Long: %4s (age=%4s ms)",
+                str(mode),
+                s_dist_str,
+                s_age_str,
+                l_dist_str,
+                l_age_str,
+            )
+        except Exception as e:
+            self.logger.error(f"Error logging rangefinder status: {e}")
 
     @MavLinkEntry.callback(5.0, False)  # Explicitly disabled for this method
     def _process_optical_flow_message(self, msg):
