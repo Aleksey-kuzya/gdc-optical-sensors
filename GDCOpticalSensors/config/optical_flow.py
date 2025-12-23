@@ -193,7 +193,28 @@ class MavLinkFCConfig(BaseModel):
     """MavLink configuration."""
 
     name: str = "zhuk"
-    url: str = "udpin:0.0.0.0:14551"
+    url: str = "udpin:127.0.0.1:14551"
+
+    # Параметры переподключения
+    reconnect_enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить автоматическое переподключение при потере соединения."
+        ),
+    )
+    reconnect_timeout_s: float = Field(
+        default=3.0,
+        ge=1.0,
+        description=(
+            "Время в секундах без heartbeat, после которого происходит "
+            "переподключение."
+        ),
+    )
+    reconnect_delay_s: float = Field(
+        default=2.0,
+        ge=0.5,
+        description="Задержка между попытками переподключения.",
+    )
 
 
 class MavLinkOFConfig(BaseModel):

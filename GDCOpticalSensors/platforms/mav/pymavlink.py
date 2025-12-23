@@ -52,7 +52,44 @@ class PyMavLinkEntry(MavLinkEntry):
 
     def _close_impl(self):
         """Close the connection to the drone."""
-        self._conn.close()
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception as e:
+                self.logger.warning(f"Error closing connection: {e}")
+
+    def reconnect(self) -> bool:
+        """Переподключение к MAVLink.
+
+        Закрывает текущее соединение и создаёт новое.
+
+        Returns:
+            bool: True если переподключение успешно, False в случае ошибки.
+        """
+        self.logger.info(
+            f"Attempting to reconnect to {self._con_str}..."
+        )
+
+        # Закрываем текущее соединение
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception as e:
+                self.logger.warning(f"Error closing connection: {e}")
+            self._conn = None
+
+        # Создаём новое соединение
+        try:
+            self._conn = self._create_connection_impl(
+                self._con_str, self._baudrate
+            )
+            self.logger.info(
+                f"Reconnection successful to {self._con_str}"
+            )
+            return True
+        except Exception as e:
+            self.logger.error(f"Reconnection failed: {e}")
+            return False
 
     def _create_connection_impl(self, con_str: str, baudrate: int):
         """Create real MAVLink connection using pymavlink."""

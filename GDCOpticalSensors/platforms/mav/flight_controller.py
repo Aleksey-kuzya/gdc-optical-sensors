@@ -39,6 +39,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             *args: Additional arguments
             **kwargs: Additional keyword arguments
         """
+        # Извлекаем параметры переподключения из kwargs перед передачей в super()
+        reconnect_enabled = kwargs.pop("reconnect_enabled", True)
+        reconnect_timeout_s = kwargs.pop("reconnect_timeout_s", 3.0)
+        reconnect_delay_s = kwargs.pop("reconnect_delay_s", 2.0)
+
         super().__init__(*args, **kwargs, heartbeat_wait=True)
         self._fc_online_last_time_s: float = None
         self._fc_online: bool = True
@@ -47,6 +52,13 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._armed: bool = False
 
         self._config = OpticalFlowSyncConfigManager.load()
+
+        # Параметры переподключения
+        self._reconnect_enabled: bool = reconnect_enabled
+        self._reconnect_timeout_s: float = reconnect_timeout_s
+        self._reconnect_delay_s: float = reconnect_delay_s
+        self._last_reconnect_attempt_s: float = None
+        self._fc_offline_start_s: float = None
 
         # Контроллер fusion дальномеров (short/long)
         self._rangefinder_controller = RangefinderFusionController(
@@ -123,16 +135,65 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
 
     @MavLinkEntry.callback(5.0)
     def _check_fc_online(self):
-        """Check if flight controller is online."""
+        """Check if flight controller is online and reconnect if needed."""
+        current_time = time.time()
         is_online = self._fc_online_last_time_s is not None
         if is_online:
-            dt = time.time() - self._fc_online_last_time_s
+            dt = current_time - self._fc_online_last_time_s
             is_online = dt < self._heartbeat_timeout_s
 
         if is_online != self._fc_online:
             self._fc_online = is_online
             status = "online" if is_online else "offline"
             self.logger.warning("Flight controller is {0}".format(status))
+
+            # Запоминаем момент перехода в offline
+            if not is_online:
+                self._fc_offline_start_s = current_time
+            else:
+                # При восстановлении соединения сбрасываем таймеры
+                self._fc_offline_start_s = None
+                self._last_reconnect_attempt_s = None
+
+        # Проверяем необходимость переподключения
+        if not is_online and self._reconnect_enabled:
+            self._try_reconnect(current_time)
+
+    def _try_reconnect(self, current_time: float):
+        """Попытка переподключения при потере соединения.
+
+        Args:
+            current_time: Текущее время в секундах.
+        """
+        # Проверяем, прошло ли достаточно времени с момента потери соединения
+        if self._fc_offline_start_s is None:
+            self._fc_offline_start_s = current_time
+            return
+
+        offline_duration = current_time - self._fc_offline_start_s
+        if offline_duration < self._reconnect_timeout_s:
+            return
+
+        # Проверяем, прошла ли задержка с последней попытки переподключения
+        if self._last_reconnect_attempt_s is not None:
+            time_since_last_attempt = (
+                current_time - self._last_reconnect_attempt_s
+            )
+            if time_since_last_attempt < self._reconnect_delay_s:
+                return
+
+        # Пытаемся переподключиться
+        self._last_reconnect_attempt_s = current_time
+        self.logger.warning(
+            f"No heartbeat for {offline_duration:.1f}s, attempting reconnect..."
+        )
+
+        if self.reconnect():
+            self.logger.info("Reconnect initiated, waiting for heartbeat...")
+            # Сбрасываем время offline для нового цикла ожидания
+            self._fc_offline_start_s = current_time
+        else:
+            self.logger.error("Reconnect failed, will retry...")
 
     @MavLinkEntry.callback(5.0)
     def _optical_flow_control_callback(self):

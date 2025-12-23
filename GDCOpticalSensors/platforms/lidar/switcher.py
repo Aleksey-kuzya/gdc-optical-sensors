@@ -150,6 +150,42 @@ class RangefinderFusionController:
             return "LONG"
         return "BLEND"
 
+    def _get_mode_change_reason(self, prev: str, new: str, short_ok: bool, long_ok: bool) -> str:
+        """Определяет причину смены режима для логирования."""
+        # Переходы из-за свежести данных
+        if new == "ONLY_L" and not short_ok:
+            return "short-range устарел"
+        if new == "ONLY_S" and not long_ok:
+            return "long-range устарел"
+        if new == "NONE":
+            return "оба датчика устарели"
+        
+        # Переходы когда оба датчика свежие — значит по высоте
+        if short_ok and long_ok:
+            l_cm = int(self._long.data.distance_cm) if self._long else 0
+            blend_start = self._cfg_fusion.blend_start_cm
+            blend_end = self._cfg_fusion.blend_end_cm
+            short_off = self._cfg_fusion.short_range_off_cm
+            
+            if new == "LOW":
+                if prev in ("ONLY_L", "ONLY_S", "NONE", "INIT"):
+                    return f"оба свежие, L={l_cm}cm <= blend_start={blend_start}cm"
+                return f"L={l_cm}cm упал ниже blend_start={blend_start}cm"
+            if new == "BLEND":
+                return f"L={l_cm}cm в зоне смешивания [{blend_start}..{blend_end}]cm"
+            if new == "LONG":
+                return f"L={l_cm}cm >= blend_end={blend_end}cm"
+            if new == "S_OFF":
+                return f"L={l_cm}cm >= short_off={short_off}cm, short игнорируется"
+        
+        # Восстановление данных
+        if prev == "ONLY_L" and new == "LOW" and short_ok:
+            return "short-range снова свежий"
+        if prev == "ONLY_S" and new == "LOW" and long_ok:
+            return "long-range снова свежий"
+        
+        return "неизвестно"
+
     def _run_mode_only_s(self, short: RangefinderData) -> tuple[Optional[RangefinderData], float | None]:
         return short, 0.0
 
@@ -306,13 +342,31 @@ class RangefinderFusionController:
             s_cm = "----" if self._short is None else f"{int(self._short.data.distance_cm):4d}"
             l_cm = "----" if self._long is None else f"{int(self._long.data.distance_cm):4d}"
             out_cm = "----" if selected is None else f"{int(selected.distance_cm):4d}"
+            
+            # Информация о возрасте данных и причине перехода
+            s_age_ms = "----" if self._short is None else f"{int((now - self._short.arrival_ts) * 1000):4d}"
+            l_age_ms = "----" if self._long is None else f"{int((now - self._long.arrival_ts) * 1000):4d}"
+            s_max_age = int(self._max_age_s("short") * 1000)
+            l_max_age = int(self._max_age_s("long") * 1000)
+            
+            # Определяем причину перехода
+            reason = self._get_mode_change_reason(prev, mode, short_ok, long_ok)
+            
             self.logger.info(
-                "RF mode change: %s -> %s | S=%scm L=%scm OUT=%scm",
+                "RF mode change: %s -> %s | S=%scm (age=%sms, max=%dms, fresh=%s) "
+                "L=%scm (age=%sms, max=%dms, fresh=%s) OUT=%scm | reason: %s",
                 prev,
                 mode,
                 s_cm,
+                s_age_ms,
+                s_max_age,
+                "Y" if short_ok else "N",
                 l_cm,
+                l_age_ms,
+                l_max_age,
+                "Y" if long_ok else "N",
                 out_cm,
+                reason,
             )
             self._last_mode = mode
 

@@ -1,14 +1,17 @@
-gdc-optical-sensors (0.15.1-dev0) unstable; urgency=medium
+gdc-optical-sensors (0.15.2-dev0) unstable; urgency=medium
 
-  Add enable/disable config for lidars
+  Implement reconnect functionality for MAVLink connections
 
-  - Introduced 'enabled' flag in MavLinkOFConfig for optional optical flow
-    processing.
-  - Updated optical flow launcher to conditionally start processes based on
-    configuration flags.
-  - Improved logging for feature flag statuses during the launch process.
+  - Added reconnect parameters to MavLinkFCConfig for automatic reconnection on
+    connection loss.
+  - Enhanced MavLinkFlightController to manage reconnection attempts with
+    configurable timeouts and delays.
+  - Introduced a reconnect method in PyMavLinkEntry to handle connection
+    closures and re-establish connections.
+  - Updated logging to provide detailed information on connection status and
+    reconnection attempts.
 
- -- Letat Uletat <letat@uletat.com>  Sun, 17 Dec 2025 18:20:00 +0300
+ -- Letat Uletat <letat@uletat.com>  Tue, 23 Dec 2025 16:05:00 +0300
 
 
 gdc-optical-sensors (0.15.0-dev1) unstable; urgency=medium
