@@ -37,7 +37,7 @@ class VideoStreamConfig(BaseModel):
     """Video output configuration."""
 
     enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Включить процесс видеострима (Sib5xVideoStream) "
             "и публикацию потока в mediamtx."

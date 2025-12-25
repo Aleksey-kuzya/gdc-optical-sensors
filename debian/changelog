@@ -1,3 +1,10 @@
+gdc-optical-sensors (0.15.4-dev0) unstable; urgency=medium
+
+  Change default video stream enabled flag to False
+
+ -- Letat Uletat <letat@uletat.com>  Tue, 25 Dec 2025 17:20:00 +0300
+
+
 gdc-optical-sensors (0.15.3-dev0) unstable; urgency=medium
 
   Enhance MAVLink rangefinder logging and error handling
