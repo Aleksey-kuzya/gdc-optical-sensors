@@ -39,7 +39,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             *args: Additional arguments
             **kwargs: Additional keyword arguments
         """
-        # Извлекаем параметры переподключения из kwargs перед передачей в super()
+        # Извлекаем параметры переподключения из kwargs перед передачей в
+        # super()
         reconnect_enabled = kwargs.pop("reconnect_enabled", True)
         reconnect_timeout_s = kwargs.pop("reconnect_timeout_s", 3.0)
         reconnect_delay_s = kwargs.pop("reconnect_delay_s", 2.0)
@@ -85,12 +86,12 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         )
         self.add_mav_reader_callback(
             ("RAW_IMU", mavutil.mavlink.MAVLINK_MSG_ID_RAW_IMU),
-            150,
+            10,
             self._handler_imu_callback,
         )
         self.add_mav_reader_callback(
             ("GPS_RAW_INT", mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT),
-            150,
+            10,
             self._handler_gps_callback,
         )
         self.add_mav_reader_callback(
@@ -98,7 +99,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 "SCALED_PRESSURE",
                 mavutil.mavlink.MAVLINK_MSG_ID_SCALED_PRESSURE,
             ),
-            150,
+            10,
             self._handler_pressure_callback,
         )
         self.add_callback(
@@ -190,7 +191,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         # Пытаемся переподключиться
         self._last_reconnect_attempt_s = current_time
         self.logger.warning(
-            f"No heartbeat for {offline_duration:.1f}s, attempting reconnect..."
+            "No heartbeat for {0:.1f}s, "
+            "attempting reconnect...".format(offline_duration),
         )
 
         if self.reconnect():
@@ -260,9 +262,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             short_tr = self._rangefinder_controller._short
             long_tr = self._rangefinder_controller._long
             mode = self._rangefinder_controller._last_mode
-            
+
             now = time.perf_counter()
-            
+
             # Данные short
             if short_tr:
                 s_age_ms = int((now - short_tr.arrival_ts) * 1000)
