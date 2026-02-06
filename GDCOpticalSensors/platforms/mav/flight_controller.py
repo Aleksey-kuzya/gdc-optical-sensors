@@ -142,7 +142,10 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
     @MavLinkEntry.callback(5.0)
     def _check_fc_online(self):
         """Check if flight controller is online and reconnect if needed."""
-        current_time = time.time()
+        # ВАЖНО: используем монотонные часы для измерения интервалов, чтобы
+        # NTP/скачки системного времени не провоцировали ложный
+        # offline/reconnect.
+        current_time = time.monotonic()
         is_online = self._fc_online_last_time_s is not None
         if is_online:
             dt = current_time - self._fc_online_last_time_s
@@ -225,7 +228,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             if sysid != 1 or compid != 1:
                 return
 
-            self._fc_online_last_time_s = time.time()
+            # Монотонное время для watchdog'а/таймаутов
+            self._fc_online_last_time_s = time.monotonic()
 
             # Check is vehicle is armed or disarmed
             if hasattr(msg, "base_mode"):
