@@ -51,6 +51,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._heartbeat_timeout_s: float = 5.0
         self._previous_armed: bool = False
         self._armed: bool = False
+        self._last_optical_flow_x: int | None = None
+        self._last_optical_flow_y: int | None = None
+        self._last_optical_flow_quality: int | None = None
+        self._last_optical_flow_time_usec: int | None = None
+        self._last_optical_flow_sent_monotonic_s: float | None = None
 
         self._config = OpticalFlowSyncConfigManager.load()
 
@@ -260,18 +265,17 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             self._process_optical_flow_message(msg)
 
     def _log_rangefinder_status(self):
-        """Log rangefinder status periodically."""
+        """Log full service diagnostics periodically in one message."""
         try:
-            # Получаем последние данные
             short_tr = self._rangefinder_controller._short
             long_tr = self._rangefinder_controller._long
             mode = self._rangefinder_controller._last_mode
 
-            now = time.perf_counter()
+            now_perf = time.perf_counter()
+            now_mono = time.monotonic()
 
-            # Данные short
             if short_tr:
-                s_age_ms = int((now - short_tr.arrival_ts) * 1000)
+                s_age_ms = int((now_perf - short_tr.arrival_ts) * 1000)
                 s_dist = int(short_tr.data.distance_cm)
                 s_dist_str = f"{s_dist}"
                 s_age_str = f"{s_age_ms}"
@@ -279,9 +283,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 s_dist_str = "----"
                 s_age_str = "----"
 
-            # Данные long
             if long_tr:
-                l_age_ms = int((now - long_tr.arrival_ts) * 1000)
+                l_age_ms = int((now_perf - long_tr.arrival_ts) * 1000)
                 l_dist = int(long_tr.data.distance_cm)
                 l_dist_str = f"{l_dist}"
                 l_age_str = f"{l_age_ms}"
@@ -289,15 +292,98 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 l_dist_str = "----"
                 l_age_str = "----"
 
+            if self._fc_online_last_time_s is not None:
+                hb_age_ms = int(
+                    (now_mono - self._fc_online_last_time_s) * 1000
+                )
+                hb_age_str = str(hb_age_ms)
+            else:
+                hb_age_str = "----"
+
+            fc_online = (
+                self._fc_online_last_time_s is not None
+                and (now_mono - self._fc_online_last_time_s)
+                < self._heartbeat_timeout_s
+            )
+            fc_status = "online" if fc_online else "offline"
+            armed_status = "ARMED" if self._armed else "DISARMED"
+
+            if self._fc_offline_start_s is not None:
+                offline_for_ms_str = str(
+                    int((now_mono - self._fc_offline_start_s) * 1000)
+                )
+            else:
+                offline_for_ms_str = "----"
+
+            if self._last_reconnect_attempt_s is not None:
+                reconnect_age_ms_str = str(
+                    int((now_mono - self._last_reconnect_attempt_s) * 1000)
+                )
+            else:
+                reconnect_age_ms_str = "----"
+
+            reconnect_enabled = (
+                "enabled" if self._reconnect_enabled else "disabled"
+            )
+
+            if self._last_optical_flow_sent_monotonic_s is not None:
+                of_age_ms_str = str(
+                    int(
+                        (now_mono - self._last_optical_flow_sent_monotonic_s)
+                        * 1000
+                    )
+                )
+            else:
+                of_age_ms_str = "----"
+
+            of_x_str = (
+                str(self._last_optical_flow_x)
+                if self._last_optical_flow_x is not None
+                else "----"
+            )
+            of_y_str = (
+                str(self._last_optical_flow_y)
+                if self._last_optical_flow_y is not None
+                else "----"
+            )
+            of_quality_str = (
+                str(self._last_optical_flow_quality)
+                if self._last_optical_flow_quality is not None
+                else "----"
+            )
+            of_time_usec_str = (
+                str(self._last_optical_flow_time_usec)
+                if self._last_optical_flow_time_usec is not None
+                else "----"
+            )
+
             self.logger.info(
-                "RF STATUS: Mode: %-7s | "
-                "Short: %4s (age=%4s ms) | "
-                "Long: %4s (age=%4s ms)",
+                "SERVICE STATUS | FC: %s armed=%s hb_age=%s ms "
+                "(timeout=%.1f s) offline_for=%s ms | "
+                "Reconnect: %s timeout=%.1f s delay=%.1f s "
+                "last_attempt_age=%s ms | "
+                "RF: mode=%-7s short=%4s(age=%4s ms) "
+                "long=%4s(age=%4s ms) | "
+                "OF: x=%s y=%s q=%s t_usec=%s age=%s ms",
+                fc_status,
+                armed_status,
+                hb_age_str,
+                self._heartbeat_timeout_s,
+                offline_for_ms_str,
+                reconnect_enabled,
+                self._reconnect_timeout_s,
+                self._reconnect_delay_s,
+                reconnect_age_ms_str,
                 str(mode),
                 s_dist_str,
                 s_age_str,
                 l_dist_str,
                 l_age_str,
+                of_x_str,
+                of_y_str,
+                of_quality_str,
+                of_time_usec_str,
+                of_age_ms_str,
             )
         except Exception as e:
             self.logger.error(f"Error logging rangefinder status: {e}")
@@ -305,17 +391,28 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
     @MavLinkEntry.callback(5.0, False)  # Explicitly disabled for this method
     def _process_optical_flow_message(self, msg):
         """Process optical flow message."""
+        flow_x = int(msg.get_data().flow_x * 100)
+        flow_y = int(msg.get_data().flow_y * 100)
+        quality = int(msg.get_data().quality)
+        time_usec = int(msg.get_timestamp() * 1e3)
+
         msg_to_mavlink = self._conn.mav.optical_flow_encode(
-            time_usec=int(msg.get_timestamp() * 1e3),
+            time_usec=time_usec,
             sensor_id=0,
-            flow_x=int(msg.get_data().flow_x * 100),
-            flow_y=int(msg.get_data().flow_y * 100),
+            flow_x=flow_x,
+            flow_y=flow_y,
             flow_comp_m_x=0,
             flow_comp_m_y=0,
             ground_distance=0,
-            quality=msg.get_data().quality,
+            quality=quality,
         )
         self._conn.mav.send(msg_to_mavlink)
+
+        self._last_optical_flow_x = flow_x
+        self._last_optical_flow_y = flow_y
+        self._last_optical_flow_quality = quality
+        self._last_optical_flow_time_usec = time_usec
+        self._last_optical_flow_sent_monotonic_s = time.monotonic()
 
     def _handle_rangefinder(self, msg: Message):
         """Обработка сообщений от нескольких дальномеров."""
