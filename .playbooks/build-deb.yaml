@@ -1,0 +1,38 @@
+---
+- hosts: all
+  gather_facts: false
+  vars:
+    ansible_shell_executable: /bin/bash
+
+  pre_tasks:
+    - name: Set upstream version (from pyproject)
+      include_role:
+        name: deb-version-pyproject
+        tasks_from: set_upstream.yml
+
+    - name: Compute next debian revision from Nexus
+      include_role:
+        name: deb-debian-rev-nexus
+
+    - name: Compute next RC number from Nexus
+      include_role:
+        name: deb-rc-number-nexus
+      when: (pipeline_type | default(zuul.pipeline)) == 'promote'
+
+    - name: Compute deb version
+      include_role:
+        name: deb-version-pyproject
+        tasks_from: set_deb_version.yml
+
+    - name: Compute changelog mode
+      include_role:
+        name: deb-changelog-git
+
+  tasks:
+    - name: Build deb package in docker
+      include_role:
+        name: deb-build-in-docker
+
+    - name: Collect and report deb artifacts
+      include_role:
+        name: deb-artifacts

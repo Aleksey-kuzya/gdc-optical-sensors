@@ -1,0 +1,116 @@
+---
+
+# Lint job
+- job:
+    name: gdc-optical-sensors-lint
+    parent: gaskar-nox
+    vars:
+      nox_args: "-e lint_last_commit"
+
+# Build job
+- job:
+    name: gdc-optical-sensors-deb-noble
+    run: .playbooks/build-deb.yaml
+    vars:
+      builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:noble
+      deb_series: noble
+      deb_package_name: gdc-optical-sensors
+      nexus_base_url: http://artifactory.gaskar.rnd
+    nodeset:
+      nodes:
+        - name: ubuntu-24-arm64
+          label: ubuntu-24-arm64
+
+- job:
+    name: gdc-optical-sensors-deb-jammy
+    run: .playbooks/build-deb.yaml
+    vars:
+      builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:jammy
+      deb_series: jammy
+      deb_package_name: gdc-optical-sensors
+      nexus_base_url: http://artifactory.gaskar.rnd
+    nodeset:
+      nodes:
+        - name: ubuntu-24-arm64
+          label: ubuntu-24-arm64
+
+# Upload dev
+- job:
+    name: gdc-optical-sensors-upload-dev-jammy
+    parent: gaskar.deb-deploy-dev
+    dependencies:
+      - gdc-optical-sensors-deb-jammy
+    vars:
+      deb_series: jammy
+
+- job:
+    name: gdc-optical-sensors-upload-dev-noble
+    parent: gaskar.deb-deploy-dev
+    dependencies:
+      - gdc-optical-sensors-deb-noble
+    vars:
+      deb_series: noble
+
+# Upload promote
+- job:
+    name: gdc-optical-sensors-upload-promote-jammy
+    parent: gaskar.deb-deploy-promote
+    dependencies:
+      - gdc-optical-sensors-deb-jammy
+    vars:
+      deb_series: jammy
+
+- job:
+    name: gdc-optical-sensors-upload-promote-noble
+    parent: gaskar.deb-deploy-promote
+    dependencies:
+      - gdc-optical-sensors-deb-noble
+    vars:
+      deb_series: noble
+
+# Upload tag
+- job:
+    name: gdc-optical-sensors-upload-tag-jammy
+    parent: gaskar.deb-deploy-tag
+    dependencies:
+      - gdc-optical-sensors-deb-jammy
+    vars:
+      deb_series: jammy
+
+- job:
+    name: gdc-optical-sensors-upload-tag-noble
+    parent: gaskar.deb-deploy-tag
+    dependencies:
+      - gdc-optical-sensors-deb-noble
+    vars:
+      deb_series: noble
+
+- project:
+    name: sensors/gdc-optical-sensors
+    check:
+      jobs:
+        - gdc-optical-sensors-lint
+        - gdc-optical-sensors-deb-noble
+        - gdc-optical-sensors-deb-jammy
+        - gdc-optical-sensors-upload-dev-noble
+        - gdc-optical-sensors-upload-dev-jammy
+    gate:
+      jobs:
+        - gdc-optical-sensors-lint
+        - gdc-optical-sensors-deb-noble
+        - gdc-optical-sensors-deb-jammy
+        - gdc-optical-sensors-upload-dev-noble
+        - gdc-optical-sensors-upload-dev-jammy
+    promote:
+      jobs:
+        - gdc-optical-sensors-lint
+        - gdc-optical-sensors-deb-noble
+        - gdc-optical-sensors-deb-jammy
+        - gdc-optical-sensors-upload-promote-noble
+        - gdc-optical-sensors-upload-promote-jammy
+    tag:
+      jobs:
+        - gdc-optical-sensors-deb-noble
+        - gdc-optical-sensors-deb-jammy
+        - gdc-optical-sensors-upload-tag-noble
+        - gdc-optical-sensors-upload-tag-jammy
