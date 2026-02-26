@@ -167,6 +167,11 @@ class SessionDirectoryManager:
         sessions = self._get_all_sessions()
         total_size = sum(size for _, size, _ in sessions)
         total_size_mb = total_size / (1024 * 1024)
+        usage_percent = 0.0
+        if self.max_storage_size_mb > 0:
+            usage_percent = round(
+                (total_size_mb / self.max_storage_size_mb) * 100, 2
+            )
 
         return {
             "session_directory": str(self.session_directory),
@@ -176,9 +181,7 @@ class SessionDirectoryManager:
             "total_size_bytes": total_size,
             "total_size_mb": round(total_size_mb, 2),
             "max_size_mb": self.max_storage_size_mb,
-            "usage_percent": round(
-                (total_size_mb / self.max_storage_size_mb) * 100, 2
-            ),
+            "usage_percent": usage_percent,
             "sessions": [
                 {
                     "name": session_path.name,
