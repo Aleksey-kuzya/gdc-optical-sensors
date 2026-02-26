@@ -29,7 +29,8 @@ class MailBox:
     def close(self):
         """
         Корректно закрыть multiprocessing.Queue.
-        Это важно: иначе при выходе Python может зависнуть на join feeder thread очереди.
+        Это важно: иначе при выходе Python может зависнуть на join feeder
+        thread очереди.
         """
         if self._closed:
             return
@@ -161,7 +162,8 @@ class MailServiceBase(ABC):
     ):
         it = 0
         if stats_period_s is not None:
-            it_period_it = int(stats_period_s * freq_hz)
+            # Prevent division by zero when stats period is tiny.
+            it_period_it = max(1, int(stats_period_s * freq_hz))
 
         period_s = 1 / freq_hz
         start_time = time.perf_counter()
