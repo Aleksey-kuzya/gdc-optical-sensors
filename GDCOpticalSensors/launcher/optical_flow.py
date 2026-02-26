@@ -69,9 +69,13 @@ def optical_flow_loop(
     logger.info("Optical Flow Loop started")
 
     it = 0
-    debug_period_s = 2
+    debug_period_s = 1
     start_time = time.perf_counter()
+    loop_started_time_s = start_time
     suspended = True
+    last_frame_received_time_s: float | None = None
+    last_frame_gap_ms: float = 0.0
+    max_frame_gap_ms: float = 0.0
 
     # quality: либо динамика по освещённости, либо константа из конфига
     static_quality: int = int(qcfg.static_value)
@@ -81,11 +85,51 @@ def optical_flow_loop(
     illum_ema_alpha: float = float(qcfg.ema_alpha)
     illum_cfg = qcfg.illumination
 
+    def _log_periodic_status(
+        now_s: float,
+        roll_vector: float,
+        pitch_vector: float,
+        is_suspended: bool,
+    ):
+        nonlocal it, start_time, max_frame_gap_ms
+        end_time = time.perf_counter()
+        if end_time - start_time > debug_period_s:
+            logger.info(
+                "FPS: {0:4.1f}; "
+                "Roll vector: {1:+4.3f}; "
+                "Pitch vector: {2:+4.3f}; "
+                "Frame gap last/max: {3:5.1f}/{4:5.1f} ms; "
+                "Uptime: {5:6.1f} s; "
+                "Suspended: {6}".format(
+                    it / (end_time - start_time),
+                    roll_vector,
+                    pitch_vector,
+                    last_frame_gap_ms,
+                    max_frame_gap_ms,
+                    now_s - loop_started_time_s,
+                    is_suspended,
+                ),
+            )
+            start_time = end_time
+            it = 0
+            max_frame_gap_ms = 0.0
+
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
             # timestamp_ns: используем для синхронизации/видеострима/логов (ns)
             of_received_timestamp_ns = time.perf_counter_ns()
+            current_frame_time_s = of_received_timestamp_ns / 1e9
+            if last_frame_received_time_s is not None:
+                frame_gap_s = max(
+                    0.0, current_frame_time_s - last_frame_received_time_s
+                )
+                last_frame_gap_ms = frame_gap_s * 1000.0
+                max_frame_gap_ms = max(max_frame_gap_ms, last_frame_gap_ms)
+            else:
+                last_frame_gap_ms = 0.0
+            last_frame_received_time_s = current_frame_time_s
+
             # capture_time_s: используем для dt внутри optical flow (seconds)
             capture_time_s = time.perf_counter()
 
@@ -96,12 +140,14 @@ def optical_flow_loop(
                 if msg_type == "command":
                     command = msg.get_data()
                     if command == CommandType.SUSPEND:
-                        logger.info("Optical flow suspended")
-                        suspended = True
-                        of.reset_state()
+                        if not suspended:
+                            logger.info("Optical flow suspended")
+                            suspended = True
+                            of.reset_state()
                     elif command == CommandType.RESUME:
-                        logger.info("Optical flow resumed")
-                        suspended = False
+                        if suspended:
+                            logger.info("Optical flow resumed")
+                            suspended = False
 
             # if process is suspended, send zeros to FC to keep it "happy"
             if suspended:
@@ -150,6 +196,10 @@ def optical_flow_loop(
                             of_received_timestamp_ns,
                         )
                     )
+                it += 1
+                _log_periodic_status(
+                    current_frame_time_s, roll_vector, pitch_vector, suspended
+                )
                 continue
 
             gray = cv2.cvtColor(frame, cv2.COLOR_YUV2GRAY_NV12)
@@ -290,19 +340,9 @@ def optical_flow_loop(
                 mailbox.put_output(msg)
 
             it += 1
-            end_time = time.perf_counter()
-            if end_time - start_time > debug_period_s:
-                logger.info(
-                    "FPS: {0:4.1f}; "
-                    "Roll vector: {1:+4.3f}; "
-                    "Pitch vector: {2:+4.3f}".format(
-                        it / (end_time - start_time),
-                        roll_vector,
-                        pitch_vector,
-                    ),
-                )
-                start_time = end_time
-                it = 0
+            _log_periodic_status(
+                current_frame_time_s, roll_vector, pitch_vector, suspended
+            )
     except KeyboardInterrupt:
         logger.info("Optical Flow Loop stopping...: KeyboardInterrupt")
     except Exception as e:
