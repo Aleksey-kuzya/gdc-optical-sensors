@@ -372,6 +372,7 @@ class Sib5xOpticalFlowLauncher:
         # Feature flags
         of_upixel_enabled = getattr(config_full.of, "enabled", True)
         lidar2000_enabled = config_full.rangefinder.lidar2000.enabled
+        debugger_enabled = getattr(config, "debugger_enable", False)
 
         logger.info(
             "Feature flags: of_upixel=%s, lidar2000=%s",
@@ -393,15 +394,19 @@ class Sib5xOpticalFlowLauncher:
             )
 
         # Start stats miner process with binary data recording
-        process_stats_miner = Process(
-            Sib5xStatsMiner.loop,
-            "stats-miner-process",
-            mailbox_timeout=1.0,
-        )
-        process_stats_miner.start()
-        if not process_stats_miner.wait_is_started():
-            logger.warning("Stats miner process not started")
-            process_stats_miner = None
+        process_stats_miner = None
+        if debugger_enabled:
+            process_stats_miner = Process(
+                Sib5xStatsMiner.loop,
+                "stats-miner-process",
+                mailbox_timeout=1.0,
+            )
+            process_stats_miner.start()
+            if not process_stats_miner.wait_is_started():
+                logger.warning("Stats miner process not started")
+                process_stats_miner = None
+        else:
+            logger.info("Stats miner process disabled by config")
 
         # Start video stream loop
         process_video_stream = None
@@ -419,15 +424,19 @@ class Sib5xOpticalFlowLauncher:
                 process_video_stream = None
 
         # Start video record process
-        process_video_record = Process(
-            Sib5xVideoRecorder.loop,
-            "video-record-process",
-            mailbox_timeout=1.0,
-        )
-        process_video_record.start()
-        if not process_video_record.wait_is_started():
-            logger.warning("Video record process not started")
-            process_video_record = None
+        process_video_record = None
+        if config.video_recording.enabled:
+            process_video_record = Process(
+                Sib5xVideoRecorder.loop,
+                "video-record-process",
+                mailbox_timeout=1.0,
+            )
+            process_video_record.start()
+            if not process_video_record.wait_is_started():
+                logger.warning("Video record process not started")
+                process_video_record = None
+        else:
+            logger.info("Video record process disabled by config")
 
         # Create workers for optical flow
         # Start Flight controller process

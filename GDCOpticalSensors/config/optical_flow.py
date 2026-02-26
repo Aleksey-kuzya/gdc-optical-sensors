@@ -20,8 +20,8 @@ class VideoInputConfig(BaseModel):
     device: str = "/dev/video0"
     width: int = 640
     height: int = 480
-    src_fps: int = 180
-    dst_fps: int = 120
+    src_fps: int = 90
+    dst_fps: int = 60
 
 
 class VideoRecordingConfig(BaseModel):
@@ -146,7 +146,7 @@ class QualityConfig(BaseModel):
     """Настройки качества (поле quality), публикуемого в FC."""
 
     enabled: bool = Field(
-        default=True,
+        default=False,
         description="Включить динамический расчёт quality по освещённости.",
     )
     static_value: int = Field(
@@ -179,7 +179,8 @@ class QualityConfig(BaseModel):
 class OpticalFlowKernelConfig(BaseModel):
     """Optical flow kernel configuration."""
 
-    video_output_enable: bool = True
+    video_output_enable: bool = False
+    debugger_enable: bool = False
 
     video_input: VideoInputConfig = Field(default_factory=VideoInputConfig)
     video_output: VideoStreamConfig = Field(default_factory=VideoStreamConfig)
@@ -309,9 +310,9 @@ class RangefinderFusionConfig(BaseModel):
     # В зоне смешивания, если один из источников протух — не смешиваем, берём
     # доступный.
     require_both_for_blend: bool = True
-    
-    # Минимальная дистанция для long-range (см), ниже которой показания игнорируются
-    # как недостоверные (шум, отражения).
+
+    # Минимальная дистанция для long-range (см), ниже которой показания
+    # игнорируются как недостоверные (шум, отражения).
     long_min_valid_cm: int = 300
 
     # Отладочный вывод одной строкой фиксированной длины (обновляется через
