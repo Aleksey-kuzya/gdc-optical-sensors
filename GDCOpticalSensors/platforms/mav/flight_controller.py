@@ -51,6 +51,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._heartbeat_timeout_s: float = 5.0
         self._previous_armed: bool = False
         self._armed: bool = False
+        self._of_command_resend_period_s: float = 1.0
+        self._last_of_command_type: CommandType | None = None
+        self._last_of_command_sent_s: float | None = None
         self._last_optical_flow_x: int | None = None
         self._last_optical_flow_y: int | None = None
         self._last_optical_flow_quality: int | None = None
@@ -213,15 +216,24 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
     @MavLinkEntry.callback(5.0)
     def _optical_flow_control_callback(self):
         """Control optical flow."""
-        if self._previous_armed != self._armed:
+        now_s = time.monotonic()
+        cmd_type = CommandType.RESUME if self._armed else CommandType.SUSPEND
+
+        state_changed = self._previous_armed != self._armed
+        periodic_due = (
+            self._last_of_command_sent_s is None
+            or now_s - self._last_of_command_sent_s
+            >= self._of_command_resend_period_s
+        )
+        command_changed = cmd_type != self._last_of_command_type
+
+        if state_changed or periodic_due or command_changed:
             self._previous_armed = self._armed
-            if self._armed:
-                cmd_type = CommandType.RESUME
-            else:
-                cmd_type = CommandType.SUSPEND
             self._mailbox.put_output(
                 Message(type="command", data=cmd_type),
             )
+            self._last_of_command_type = cmd_type
+            self._last_of_command_sent_s = now_s
 
     @MavLinkEntry.callback(5.0)
     def _handler_heartbeat_callback(self, msg):
