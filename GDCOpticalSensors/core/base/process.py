@@ -63,25 +63,39 @@ class Process(mp.Process):
         Если не завершился и force=True — terminate/kill.
 
         Returns:
-            bool: True если процесс остановлен, False если пришлось форсировать и он всё равно жив.
+            bool: True если процесс остановлен, False если пришлось форсировать
+            и он всё равно жив.
         """
         try:
             self.stop()
         except Exception:
             # stop_event может быть уже закрыт при интерпретатор shutdown
-            pass
+            self._logger.warning(
+                "Failed to set stop event for process %s",
+                self.name,
+                exc_info=True,
+            )
 
-        # ВАЖНО: закрываем очереди ДО join/terminate, иначе feeder-thread mp.Queue
-        # может зависнуть в write() (читатель уже умер), и процесс не завершится.
+        # ВАЖНО: закрываем очереди ДО join/terminate, иначе feeder-thread
+        # mp.Queue может зависнуть в write() (читатель уже умер), и процесс
+        # не завершится.
         try:
             self._mailbox.close()
         except Exception:
-            pass
+            self._logger.warning(
+                "Failed to close mailbox for process %s",
+                self.name,
+                exc_info=True,
+            )
 
         try:
             self.join(timeout=timeout)
         except Exception:
-            pass
+            self._logger.warning(
+                "Failed to join process %s after soft stop",
+                self.name,
+                exc_info=True,
+            )
 
         if not self.is_alive():
             return True
@@ -96,12 +110,20 @@ class Process(mp.Process):
             )
             self.terminate()
         except Exception:
-            pass
+            self._logger.warning(
+                "Failed to terminate process %s",
+                self.name,
+                exc_info=True,
+            )
 
         try:
             self.join(timeout=timeout)
         except Exception:
-            pass
+            self._logger.warning(
+                "Failed to join process %s after terminate",
+                self.name,
+                exc_info=True,
+            )
 
         if not self.is_alive():
             return True
@@ -114,10 +136,18 @@ class Process(mp.Process):
                 )
                 self.kill()
             except Exception:
-                pass
+                self._logger.warning(
+                    "Failed to kill process %s",
+                    self.name,
+                    exc_info=True,
+                )
             try:
                 self.join(timeout=timeout)
             except Exception:
-                pass
+                self._logger.warning(
+                    "Failed to join process %s after kill",
+                    self.name,
+                    exc_info=True,
+                )
 
         return not self.is_alive()
