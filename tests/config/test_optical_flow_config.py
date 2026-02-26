@@ -170,4 +170,3 @@ def test_both_disabled(OFSyncMgr, config_path):
     cfg = OFSyncMgr.reload()
     assert cfg.of.enabled is False
     assert cfg.rangefinder.lidar2000.enabled is False
-

@@ -5,11 +5,11 @@ Tests for video modules: VideoInterface and VideoBase.
 import numpy as np
 import pytest
 
-from GDCOpticalSensors.core.base.video import VideoBase
+from GDCOpticalSensors.core.base.video import VideoInputBase
 from GDCOpticalSensors.core.interface.video import Profile
 
 
-class ConcreteVideoImplementation(VideoBase):
+class ConcreteVideoImplementation(VideoInputBase):
     """Concrete implementation of VideoBase for testing."""
 
     def __init__(self):
@@ -49,7 +49,7 @@ class TestVideoBase:
         assert video._opened is False
         assert video._shape is None
         assert hasattr(video, "logger")
-        assert video.logger.name == "FlightAssistant.VideoBase"
+        assert video.logger.name == "FlightAssistant.VideoInput"
 
     def test_is_opened_initial_state(self, video_implementation):
         """Test is_opened method returns False initially."""
@@ -249,7 +249,7 @@ class TestVideoBaseEdgeCases:
     def failing_video_implementation(self):
         """Fixture providing a video implementation that fails operations."""
 
-        class FailingVideoImplementation(VideoBase):
+        class FailingVideoImplementation(VideoInputBase):
             def _open_impl(self):
                 raise RuntimeError("Failed to open video")
 
@@ -277,7 +277,7 @@ class TestVideoBaseEdgeCases:
         with pytest.raises(RuntimeError, match="Failed to open video"):
             video.open()
 
-        # Since open failed, these should return RuntimeError (video not opened)
+        # Since open failed, accessors should fail with "not opened".
         with pytest.raises(RuntimeError, match="Video is not opened"):
             video.get_frame()
         with pytest.raises(RuntimeError, match="Video is not opened"):

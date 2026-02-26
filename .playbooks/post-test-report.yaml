@@ -1,0 +1,53 @@
+---
+- hosts: all
+  tasks:
+    - name: Ensure artifacts dir on executor
+      file:
+        path: "{{ zuul.executor.log_root }}/artifacts/reports"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+
+    - name: Pull test report to executor without chown
+      synchronize:
+        src: "{{ zuul.project.src_dir }}/.reports/"
+        dest: "{{ zuul.executor.log_root }}/artifacts/reports/"
+        mode: pull
+        archive: true
+        owner: false
+        group: false
+        perms: false
+        rsync_opts:
+          - "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r"
+
+    - name: Find index.html in reports directory
+      find:
+        paths: "{{ zuul.executor.log_root }}/artifacts/reports/"
+        patterns: "index.html"
+        recurse: true
+      register: report_files
+      delegate_to: localhost
+
+    - name: Extract timestamp from report path
+      set_fact:
+        report_timestamp: >-
+          {{ report_files.files[0].path | dirname | dirname | basename }}
+      when: report_files.files | length > 0
+      delegate_to: localhost
+
+    - name: Return artifacts to zuul
+      zuul_return:
+        data:
+          zuul:
+            artifacts:
+              - name: Results
+                url: "artifacts/reports/{{ report_timestamp }}/tests/index.html"
+                metadata:
+                  type: html
+              - name: Coverage
+                url: >-
+                  artifacts/reports/{{ report_timestamp }}/coverage/index.html
+                metadata:
+                  type: html
+      when: report_timestamp is defined
+      delegate_to: localhost

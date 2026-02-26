@@ -1,0 +1,533 @@
+"""Unit tests for flight controller command and control logic."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from GDCOpticalSensors.platforms.mav.flight_controller import (
+    MavLinkFlightController,
+)
+from GDCOpticalSensors.platforms.types.data import (
+    CommandType,
+    OpticalFlowData,
+    RangefinderData,
+)
+
+
+def build_controller_stub() -> MavLinkFlightController:
+    """Create controller object without heavy constructor side effects."""
+    controller = object.__new__(MavLinkFlightController)
+    controller._mailbox = Mock()
+    controller._previous_armed = False
+    controller._armed = False
+    controller._of_command_resend_period_s = 1.0
+    controller._last_of_command_type = None
+    controller._last_of_command_sent_s = None
+    controller.logger = Mock()
+    controller._fc_online_last_time_s = None
+    controller._fc_online = True
+    controller._heartbeat_timeout_s = 5.0
+    controller._reconnect_enabled = True
+    controller._reconnect_timeout_s = 3.0
+    controller._reconnect_delay_s = 2.0
+    controller._last_reconnect_attempt_s = None
+    controller._fc_offline_start_s = None
+    controller._rangefinder_controller = SimpleNamespace(
+        _short=None,
+        _long=None,
+        _last_mode="none",
+    )
+    controller._last_optical_flow_x = None
+    controller._last_optical_flow_y = None
+    controller._last_optical_flow_quality = None
+    controller._last_optical_flow_time_usec = None
+    controller._last_optical_flow_sent_monotonic_s = None
+    controller._conn = Mock()
+    controller._conn.mav = Mock()
+    return controller
+
+
+class TestOpticalFlowControlCommand:
+    def test_first_callback_sends_suspend_immediately(self, monkeypatch):
+        controller = build_controller_stub()
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.0,
+        )
+
+        controller._optical_flow_control_callback()
+
+        controller._mailbox.put_output.assert_called_once()
+        sent_msg = controller._mailbox.put_output.call_args.args[0]
+        assert sent_msg.get_type() == "command"
+        assert sent_msg.get_data() == CommandType.SUSPEND
+        assert controller._last_of_command_type == CommandType.SUSPEND
+        assert controller._last_of_command_sent_s == 10.0
+
+    def test_no_resend_before_period_if_state_unchanged(self, monkeypatch):
+        controller = build_controller_stub()
+        controller._last_of_command_type = CommandType.SUSPEND
+        controller._last_of_command_sent_s = 10.0
+
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.5,
+        )
+        controller._optical_flow_control_callback()
+
+        controller._mailbox.put_output.assert_not_called()
+
+    def test_periodic_resend_after_one_second(self, monkeypatch):
+        controller = build_controller_stub()
+        controller._last_of_command_type = CommandType.SUSPEND
+        controller._last_of_command_sent_s = 10.0
+
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 11.1,
+        )
+        controller._optical_flow_control_callback()
+
+        controller._mailbox.put_output.assert_called_once()
+        sent_msg = controller._mailbox.put_output.call_args.args[0]
+        assert sent_msg.get_data() == CommandType.SUSPEND
+        assert controller._last_of_command_sent_s == 11.1
+
+    def test_state_change_sends_resume_immediately(self, monkeypatch):
+        controller = build_controller_stub()
+        controller._previous_armed = False
+        controller._armed = True
+        controller._last_of_command_type = CommandType.SUSPEND
+        controller._last_of_command_sent_s = 10.0
+
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.2,
+        )
+        controller._optical_flow_control_callback()
+
+        controller._mailbox.put_output.assert_called_once()
+        sent_msg = controller._mailbox.put_output.call_args.args[0]
+        assert sent_msg.get_data() == CommandType.RESUME
+        assert controller._previous_armed is True
+        assert controller._last_of_command_type == CommandType.RESUME
+
+
+class TestHeartbeatAndReconnect:
+    def test_handler_heartbeat_updates_armed_state(self, monkeypatch):
+        controller = build_controller_stub()
+        msg = Mock()
+        msg.id = 0
+        msg.get_srcSystem.return_value = 1
+        msg.get_srcComponent.return_value = 1
+        msg.base_mode = 0x80
+
+        mavlink_mod = (
+            "GDCOpticalSensors.platforms.mav.flight_controller.mavutil.mavlink"
+            ".MAVLINK_MSG_ID_HEARTBEAT"
+        )
+        monkeypatch.setattr(mavlink_mod, 0)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 100.0,
+        )
+
+        controller._handler_heartbeat_callback(msg)
+
+        assert controller._armed is True
+        assert controller._fc_online_last_time_s == 100.0
+
+    def test_handler_heartbeat_ignores_non_fc_source(self, monkeypatch):
+        controller = build_controller_stub()
+        msg = Mock()
+        msg.id = 0
+        msg.get_srcSystem.return_value = 42
+        msg.get_srcComponent.return_value = 1
+        msg.base_mode = 0x80
+
+        mavlink_mod = (
+            "GDCOpticalSensors.platforms.mav.flight_controller.mavutil.mavlink"
+            ".MAVLINK_MSG_ID_HEARTBEAT"
+        )
+        monkeypatch.setattr(mavlink_mod, 0)
+
+        controller._handler_heartbeat_callback(msg)
+
+        assert controller._fc_online_last_time_s is None
+        assert controller._armed is False
+
+    def test_check_fc_online_marks_offline_and_tries_reconnect(
+        self, monkeypatch
+    ):
+        controller = build_controller_stub()
+        controller._fc_online_last_time_s = 10.0
+        controller._fc_online = True
+        controller._try_reconnect = Mock()
+
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 20.5,
+        )
+        controller._check_fc_online()
+
+        assert controller._fc_online is False
+        controller._try_reconnect.assert_called_once()
+
+    def test_try_reconnect_success_resets_offline_timer(self):
+        controller = build_controller_stub()
+        controller.reconnect = Mock(return_value=True)
+        controller._fc_offline_start_s = 0.0
+        controller._try_reconnect(current_time=5.0)
+
+        assert controller._last_reconnect_attempt_s == 5.0
+        assert controller._fc_offline_start_s == 5.0
+
+    def test_try_reconnect_failure_keeps_state_for_retry(self):
+        controller = build_controller_stub()
+        controller.reconnect = Mock(return_value=False)
+        controller._fc_offline_start_s = 0.0
+        controller._try_reconnect(current_time=5.0)
+
+        assert controller._last_reconnect_attempt_s == 5.0
+        assert controller._fc_offline_start_s == 0.0
+
+    def test_check_fc_online_recovers_and_resets_timers(self, monkeypatch):
+        controller = build_controller_stub()
+        controller._fc_online = False
+        controller._fc_online_last_time_s = 9.8
+        controller._last_reconnect_attempt_s = 5.0
+        controller._fc_offline_start_s = 4.0
+        controller._try_reconnect = Mock()
+
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.0,
+        )
+
+        controller._check_fc_online()
+
+        assert controller._fc_online is True
+        assert controller._fc_offline_start_s is None
+        assert controller._last_reconnect_attempt_s is None
+        controller._try_reconnect.assert_not_called()
+
+    def test_try_reconnect_sets_offline_start_on_first_call(self):
+        controller = build_controller_stub()
+        controller._fc_offline_start_s = None
+        controller.reconnect = Mock()
+
+        controller._try_reconnect(current_time=10.0)
+
+        assert controller._fc_offline_start_s == 10.0
+        controller.reconnect.assert_not_called()
+
+    def test_try_reconnect_respects_timeout_and_delay(self):
+        controller = build_controller_stub()
+        controller.reconnect = Mock(return_value=True)
+        controller._fc_offline_start_s = 8.5
+        controller._reconnect_timeout_s = 3.0
+        controller._last_reconnect_attempt_s = 10.0
+        controller._reconnect_delay_s = 2.0
+
+        # Offline too short => no reconnect
+        controller._try_reconnect(current_time=10.0)
+        # Delay not elapsed => no reconnect
+        controller._try_reconnect(current_time=11.0)
+
+        controller.reconnect.assert_not_called()
+
+
+class TestMailboxAndProcessing:
+    def test_mailbox_callback_ignores_empty_and_unknown_message_type(self):
+        controller = build_controller_stub()
+        controller._handle_rangefinder = Mock()
+        controller._process_optical_flow_message = Mock()
+        unknown = Mock()
+        unknown.get_type.return_value = "x"
+        controller._mailbox.get_input_wait.side_effect = [None, unknown]
+
+        controller._mailbox_callback()
+        controller._mailbox_callback()
+
+        controller._handle_rangefinder.assert_not_called()
+        controller._process_optical_flow_message.assert_not_called()
+
+    def test_mailbox_callback_dispatches_rangefinder(self):
+        controller = build_controller_stub()
+        msg = Mock()
+        msg.get_type.return_value = "rangefinder"
+        controller._mailbox.get_input_wait.return_value = msg
+        controller._handle_rangefinder = Mock()
+        controller._process_optical_flow_message = Mock()
+
+        controller._mailbox_callback()
+
+        controller._handle_rangefinder.assert_called_once_with(msg)
+        controller._process_optical_flow_message.assert_not_called()
+
+    def test_mailbox_callback_dispatches_optical_flow(self):
+        controller = build_controller_stub()
+        msg = Mock()
+        msg.get_type.return_value = "optical_flow_camera"
+        controller._mailbox.get_input_wait.return_value = msg
+        controller._handle_rangefinder = Mock()
+        controller._process_optical_flow_message = Mock()
+
+        controller._mailbox_callback()
+
+        controller._process_optical_flow_message.assert_called_once_with(msg)
+        controller._handle_rangefinder.assert_not_called()
+
+    def test_process_optical_flow_message_updates_last_values(self):
+        controller = build_controller_stub()
+        data = OpticalFlowData(
+            time_usec=0,
+            sensor_id=0,
+            flow_x=1.23,
+            flow_y=-0.4,
+            flow_comp_m_x=0,
+            flow_comp_m_y=0,
+            ground_distance=0,
+            quality=77,
+        )
+        msg = Mock()
+        msg.get_data.return_value = data
+        msg.get_timestamp.return_value = 42.0
+        controller._conn.mav.optical_flow_encode.return_value = "encoded"
+
+        controller._process_optical_flow_message(msg)
+
+        controller._conn.mav.send.assert_called_once_with("encoded")
+        assert controller._last_optical_flow_x == 123
+        assert controller._last_optical_flow_y == -40
+        assert controller._last_optical_flow_quality == 77
+        assert controller._last_optical_flow_time_usec == 42000
+
+    def test_calculate_min_max_distances_clamps_uint16(self):
+        controller = build_controller_stub()
+        data = RangefinderData(
+            time_usec=0,
+            sensor_id=1,
+            distance_cm=0,
+            min_distance_cm=-10,
+            max_distance_cm=100000,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+        )
+
+        min_distance, max_distance = controller._calculate_min_max_distances(
+            data
+        )
+
+        assert min_distance == 0
+        assert max_distance == 65535
+
+    def test_rangefinder_from_mavlink_maps_fields(self):
+        controller = build_controller_stub()
+        mav_msg = SimpleNamespace(
+            id=2,
+            time_usec=10,
+            min_distance=5,
+            max_distance=400,
+            current_distance=50,
+            orientation=1,
+            covariance=3,
+            type=2,
+            signal_quality=80,
+            source="test",
+        )
+
+        out = controller._rangefinder_from_mavlink(mav_msg, arrival_ts=12.0)
+
+        assert out.sensor_id == 2
+        assert out.time_usec == 10
+        assert out.distance_cm == 50
+        assert out.min_distance_cm == 5
+        assert out.max_distance_cm == 400
+        assert out.quality == 80
+
+    def test_log_rangefinder_status_does_not_raise(self):
+        controller = build_controller_stub()
+        controller._log_rangefinder_status()
+        controller.logger.info.assert_called()
+
+    def test_handle_rangefinder_with_tuple_and_non_rangefinder_first_item(
+        self,
+    ):
+        controller = build_controller_stub()
+        controller._rangefinder_controller.handle_data = Mock(
+            return_value=None
+        )
+        msg = Mock()
+        msg.get_timestamp.return_value = 1.5
+        msg.get_data.return_value = (
+            SimpleNamespace(current_distance=50),
+            object(),
+        )
+        controller._rangefinder_from_mavlink = Mock(
+            return_value=RangefinderData(
+                time_usec=1,
+                sensor_id=1,
+                distance_cm=50,
+                min_distance_cm=1,
+                max_distance_cm=100,
+                orientation=0,
+                covariance=0,
+                sensor_type=0,
+            )
+        )
+
+        controller._handle_rangefinder(msg)
+
+        controller._rangefinder_from_mavlink.assert_called_once()
+        controller._send_rangefinder = Mock()
+
+    def test_handle_rangefinder_logs_warning_when_data_unparsed(self):
+        controller = build_controller_stub()
+        msg = Mock()
+        msg.get_timestamp.return_value = 2.0
+        msg.get_data.return_value = None
+        controller._rangefinder_from_mavlink = Mock(return_value=None)
+
+        controller._handle_rangefinder(msg)
+
+        controller.logger.warning.assert_called_once()
+
+    def test_send_rangefinder_clamps_and_sends(self):
+        controller = build_controller_stub()
+        data = RangefinderData(
+            time_usec=2**40,
+            sensor_id=999,
+            distance_cm=70000,
+            min_distance_cm=-5,
+            max_distance_cm=100000,
+            orientation=999,
+            covariance=999,
+            sensor_type=999,
+        )
+
+        controller._send_rangefinder(data)
+
+        controller._conn.mav.distance_sensor_send.assert_called_once()
+        kwargs = controller._conn.mav.distance_sensor_send.call_args.kwargs
+        assert 0 <= kwargs["time_boot_ms"] <= 0xFFFFFFFF
+        assert kwargs["min_distance"] == 0
+        assert kwargs["max_distance"] == 65535
+        assert kwargs["current_distance"] == 65535
+        assert kwargs["type"] == 255
+        assert kwargs["id"] == 255
+        assert kwargs["orientation"] == 360
+        assert kwargs["covariance"] == 255
+
+    def test_send_rangefinder_logs_error_on_exception(self):
+        controller = build_controller_stub()
+        controller._conn.mav.distance_sensor_send.side_effect = RuntimeError(
+            "fail"
+        )
+        data = RangefinderData(
+            time_usec=1,
+            sensor_id=1,
+            distance_cm=10,
+            min_distance_cm=1,
+            max_distance_cm=100,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+        )
+
+        controller._send_rangefinder(data)
+
+        controller.logger.error.assert_called_once()
+
+    def test_rangefinder_from_mavlink_fallback_paths(self):
+        controller = build_controller_stub()
+        # None path
+        assert (
+            controller._rangefinder_from_mavlink(None, arrival_ts=1.0) is None
+        )
+
+        # time_boot_ms fallback and quality fallback
+        msg = SimpleNamespace(
+            sensor_id=3,
+            time_boot_ms=7,
+            min_distance=0,
+            max_distance=0,
+            current_distance=9999,
+            quality=66,
+        )
+        out = controller._rangefinder_from_mavlink(msg, arrival_ts=2.0)
+        assert out.time_usec == 7000
+        assert out.min_distance_cm == 1
+        assert out.max_distance_cm == 4000
+        assert out.distance_cm == 4000
+        assert out.quality == 66
+
+        # arrival_ts fallback
+        msg2 = SimpleNamespace(current_distance=10)
+        out2 = controller._rangefinder_from_mavlink(msg2, arrival_ts=3.0)
+        assert out2.time_usec == 3_000_000
+
+
+class TestFlightControllerInitAndOpen:
+    def test_init_applies_reconnect_kwargs(self):
+        cfg = SimpleNamespace(
+            rangefinder=SimpleNamespace(
+                selector=SimpleNamespace(
+                    max_age_ms=100, min_quality=0, prefer_sensor_ids=[]
+                ),
+                fusion=SimpleNamespace(
+                    enabled=False,
+                    blend_start_cm=1,
+                    blend_end_cm=2,
+                    short_range_off_cm=3,
+                    short_max_age_ms=0,
+                    long_max_age_ms=0,
+                    long_min_valid_cm=1,
+                    debug_line_enabled=False,
+                    debug_line_period_ms=100,
+                    debug_line_width=120,
+                ),
+            ),
+            fc={},
+        )
+        with (
+            patch(
+                "GDCOpticalSensors.platforms.mav.flight_controller."
+                "OpticalFlowSyncConfigManager.load",
+                return_value=cfg,
+            ),
+            patch(
+                "GDCOpticalSensors.platforms.mav.flight_controller."
+                "RangefinderFusionController",
+                return_value=Mock(),
+            ),
+        ):
+            c = MavLinkFlightController(
+                name="fc",
+                url="udp:localhost:14550",
+                reconnect_enabled=False,
+                reconnect_timeout_s=9.0,
+                reconnect_delay_s=4.0,
+            )
+
+        assert c._reconnect_enabled is False
+        assert c._reconnect_timeout_s == 9.0
+        assert c._reconnect_delay_s == 4.0
+
+    def test_open_registers_callbacks_and_opens_rangefinder(self):
+        c = build_controller_stub()
+        c._rangefinder_controller = Mock()
+        c.add_callback = Mock()
+        c.add_mav_reader_callback = Mock()
+
+        with patch(
+            "GDCOpticalSensors.platforms.mav.flight_controller."
+            "PyMavLinkEntry.open",
+            autospec=True,
+        ) as super_open:
+            MavLinkFlightController.open(c)
+
+        super_open.assert_called_once_with(c)
+        c._rangefinder_controller.open.assert_called_once()
+        assert c.add_callback.call_count == 5
+        assert c.add_mav_reader_callback.call_count == 4

@@ -1,5 +1,14 @@
 ---
 
+# Test job
+- job:
+    name: gdc-optical-sensors-tests
+    parent: gaskar-nox
+    post-run:
+      - .playbooks/post-test-report.yaml
+    vars:
+      nox_args: "-e test_all"
+
 # Lint job
 - job:
     name: gdc-optical-sensors-lint
@@ -11,6 +20,8 @@
 - job:
     name: gdc-optical-sensors-deb-noble
     run: .playbooks/build-deb.yaml
+    dependencies:
+      - gdc-optical-sensors-tests
     vars:
       builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:noble
       deb_series: noble
@@ -24,6 +35,8 @@
 - job:
     name: gdc-optical-sensors-deb-jammy
     run: .playbooks/build-deb.yaml
+    dependencies:
+      - gdc-optical-sensors-tests
     vars:
       builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:jammy
       deb_series: jammy
@@ -89,6 +102,7 @@
     name: sensors/gdc-optical-sensors
     check:
       jobs:
+        - gdc-optical-sensors-tests
         - gdc-optical-sensors-lint
         - gdc-optical-sensors-deb-noble
         - gdc-optical-sensors-deb-jammy
@@ -96,6 +110,7 @@
         - gdc-optical-sensors-upload-dev-jammy
     gate:
       jobs:
+        - gdc-optical-sensors-tests
         - gdc-optical-sensors-lint
         - gdc-optical-sensors-deb-noble
         - gdc-optical-sensors-deb-jammy
@@ -103,6 +118,7 @@
         - gdc-optical-sensors-upload-dev-jammy
     promote:
       jobs:
+        - gdc-optical-sensors-tests
         - gdc-optical-sensors-lint
         - gdc-optical-sensors-deb-noble
         - gdc-optical-sensors-deb-jammy

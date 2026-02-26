@@ -23,6 +23,8 @@ class TestMavLinkEntry(MavLinkEntry):
     pymavlink.
     """
 
+    __test__ = False
+
     def __init__(
         self,
         name: str,
@@ -105,6 +107,8 @@ class TestPyMavLinkEntry(PyMavLinkEntry, ThreadingMavLinkEntry):
     """Test implementation with mocked pymavlink dependencies and real
     threading.
     """
+
+    __test__ = False
 
     def __init__(
         self,
@@ -540,6 +544,8 @@ class TestMavLinkEntryProcessLoop:
 
 class TestThreadingMavLinkEntryImpl(ThreadingMavLinkEntry):
     """Test implementation of ThreadingMavLinkEntry with mocks."""
+
+    __test__ = False
 
     def _create_connection_impl(self, con_str: str, baudrate: int, **kwargs):
         """Mock connection creation."""

@@ -42,7 +42,20 @@ def lint_last_commit(session):
 @nox.session
 def test_all(session):
     """Run all tests with coverage and HTML report."""
-    session.install(".[dev]")
+    # Avoid installing the local package (and native build) in CI test job.
+    # Tests run against sources from repository checkout.
+    session.install(
+        "aiofiles",
+        "pydantic",
+        "numpy<2",
+        "pymavlink",
+        "pyserial",
+        "msgpack==1.1.2",
+        "pytest",
+        "pytest-asyncio",
+        "pytest-cov",
+        "pytest-html",
+    )
     date = datetime.now().strftime("%Y%m%d-%H%M%S")
     report_dir = f".reports/{date}"
     report_path = f"{report_dir}/tests/index.html"
@@ -55,6 +68,7 @@ def test_all(session):
         "--cov-report=html:" + coverage_html,
         f"--html={report_path}",
         "tests/",
+        env={"PYTHONPATH": "."},
         external=True,
     )
     session.log(f"Coverage HTML report: {coverage_html}/index.html")
