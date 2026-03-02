@@ -113,6 +113,7 @@
         - gdc-optical-sensors-upload-promote-all
     tag:
       jobs:
+        - gdc-optical-sensors-tests
         - gdc-optical-sensors-deb-noble
         - gdc-optical-sensors-deb-jammy
         - gdc-optical-sensors-upload-tag-all
