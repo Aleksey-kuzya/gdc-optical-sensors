@@ -176,6 +176,113 @@ class QualityConfig(BaseModel):
     )
 
 
+class FeatureDetectionConfig(BaseModel):
+    """Parameters for corner detection via goodFeaturesToTrack."""
+
+    max_corners: int = Field(
+        default=100, ge=10, description="Maximum number of corners"
+    )
+    quality_level: float = Field(
+        default=0.05, ge=0.001, le=1.0, description="Quality level threshold"
+    )
+    min_distance: int = Field(
+        default=15, ge=1, description="Minimum distance between corners"
+    )
+    block_size: int = Field(
+        default=9, ge=3, description="Block size for corner detection"
+    )
+
+
+class LucasKanadeConfig(BaseModel):
+    """Parameters for Lucas-Kanade optical flow calculation."""
+
+    win_size: tuple[int, int] = Field(
+        default=(21, 21), description="Window size for LK tracking"
+    )
+    max_level: int = Field(
+        default=3, ge=0, description="Maximum pyramid level"
+    )
+    max_iterations: int = Field(
+        default=30, ge=1, description="Maximum LK iterations"
+    )
+    epsilon: float = Field(
+        default=0.01, ge=0.0001, description="Convergence criterion"
+    )
+
+
+class FeatureTrackingConfig(BaseModel):
+    """Parameters for stable feature tracking."""
+
+    min_features_threshold: int = Field(
+        default=10, ge=1, description="Minimum features to continue tracking"
+    )
+    search_interval: int = Field(
+        default=60, ge=1, description="Frames between feature re-search"
+    )
+    topup_enabled: bool = Field(
+        default=True, description="Enable feature top-up detection"
+    )
+    topup_target_count: int = Field(
+        default=100, ge=10, description="Target number of features after LK"
+    )
+    topup_min_count: int = Field(
+        default=60, ge=10, description="Minimum features to trigger top-up"
+    )
+    topup_max_add: int = Field(
+        default=40, ge=1, description="Maximum features to add per frame"
+    )
+    topup_min_distance_px: int = Field(
+        default=12, ge=1, description="Min distance around existing features"
+    )
+
+
+class FallbackConfig(BaseModel):
+    """Parameters for fallback (prediction) mode."""
+
+    max_consecutive_failures: int = Field(
+        default=5,
+        ge=1,
+        description="Max consecutive failures before giving up",
+    )
+    max_history_size: int = Field(
+        default=10, ge=1, description="Max history entries for prediction"
+    )
+    recovery_frames: int = Field(
+        default=3, ge=1, description="Frames for recovery after failure"
+    )
+
+
+class OpticalFlowAlgorithmConfig(BaseModel):
+    """Complete algorithm configuration for OpticalFlow kernel."""
+
+    gaussian_blur_kernel: tuple[int, int] = Field(
+        default=(3, 3), description="Gaussian blur kernel size"
+    )
+    amplification_factor: float = Field(
+        default=1.0, ge=0.0, description="Flow amplification factor"
+    )
+    outlier_threshold: float = Field(
+        default=2.5, ge=0.0, description="MAD threshold for outlier filtering"
+    )
+    rev_flow_enabled: bool = Field(
+        default=True, description="Enable reverse flow validation"
+    )
+    rev_flow_dist_threshold: float = Field(
+        default=0.5,
+        ge=0.0,
+        description="Distance threshold for reverse flow check",
+    )
+
+    feature_detection: FeatureDetectionConfig = Field(
+        default_factory=FeatureDetectionConfig
+    )
+    lk: LucasKanadeConfig = Field(default_factory=LucasKanadeConfig)
+    tracking: FeatureTrackingConfig = Field(
+        default_factory=FeatureTrackingConfig
+    )
+    fallback: FallbackConfig = Field(default_factory=FallbackConfig)
+
+
 class OpticalFlowKernelConfig(BaseModel):
     """Optical flow kernel configuration."""
 
@@ -188,6 +295,9 @@ class OpticalFlowKernelConfig(BaseModel):
         default_factory=VideoRecordingConfig
     )
     quality: QualityConfig = Field(default_factory=QualityConfig)
+    algorithm: OpticalFlowAlgorithmConfig = Field(
+        default_factory=OpticalFlowAlgorithmConfig
+    )
 
 
 class MavLinkFCConfig(BaseModel):

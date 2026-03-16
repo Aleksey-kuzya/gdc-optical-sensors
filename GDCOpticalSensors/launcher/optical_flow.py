@@ -61,8 +61,8 @@ def optical_flow_loop(
     fps = config.video_input.dst_fps
     qcfg = config.quality
 
-    # Open optical flow
-    of = OpticalFlow()
+    # Open optical flow with algorithm config
+    of = OpticalFlow(config.algorithm)
 
     start_event.set()
 

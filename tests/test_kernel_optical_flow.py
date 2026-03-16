@@ -26,52 +26,52 @@ optical_flow_module = importlib.import_module(
     "GDCOpticalSensors.kernel.optical_flow"
 )
 OpticalFlow = optical_flow_module.OpticalFlow
+FlowHistory = optical_flow_module.FlowHistory
 
 
 class TestOpticalFlowHelpers:
-    def test_add_to_history_respects_max_size(self):
-        of = OpticalFlow()
-        of.max_history_size = 2
+    def test_flow_history_respects_max_size(self):
+        history = FlowHistory(max_size=2)
 
-        of._add_to_history(1.0, 2.0, 0.1)
-        of._add_to_history(2.0, 3.0, 0.1)
-        of._add_to_history(3.0, 4.0, 0.1)
+        history.add(1.0, 2.0, 0.1)
+        history.add(2.0, 3.0, 0.1)
+        history.add(3.0, 4.0, 0.1)
 
-        assert len(of.flow_history) == 2
-        assert of.flow_history[-1]["flow_x"] == 3.0
+        assert len(history) == 2
+        assert history.history[-1]["flow_x"] == 3.0
 
-    def test_get_predicted_flow_no_history_and_single_entry(self):
-        of = OpticalFlow()
-        assert of._get_predicted_flow(0.1) == (0.0, 0.0)
+    def test_flow_history_predict_no_history_and_single_entry(self):
+        history = FlowHistory()
+        assert history.predict(0.1) == (0.0, 0.0)
 
-        of._add_to_history(5.0, -2.0, 0.1)
-        assert of._get_predicted_flow(0.2) == (5.0, -2.0)
+        history.add(5.0, -2.0, 0.1)
+        assert history.predict(0.2) == (5.0, -2.0)
 
-    def test_get_predicted_flow_uses_recent_trend_with_clamping(self):
-        of = OpticalFlow()
-        of._add_to_history(0.0, 0.0, 0.1)
-        of._add_to_history(100.0, -100.0, 0.1)
-        of._add_to_history(200.0, -200.0, 0.1)
+    def test_flow_history_predict_uses_recent_trend_with_clamping(self):
+        history = FlowHistory()
+        history.add(0.0, 0.0, 0.1)
+        history.add(100.0, -100.0, 0.1)
+        history.add(200.0, -200.0, 0.1)
 
-        x, y = of._get_predicted_flow(1.0)
+        x, y = history.predict(1.0)
 
         assert -50.0 <= x <= 50.0
         assert -50.0 <= y <= 50.0
 
-    def test_adaptive_feature_params_and_fallback_predicate(self):
+    def test_feature_tracker_adaptive_params_and_fallback(self):
         of = OpticalFlow()
-        of.consecutive_failures = 0
-        assert of._get_adaptive_feature_params() == of.base_feature_params
-        of.consecutive_failures = 2
-        assert of._get_adaptive_feature_params() == of.relaxed_feature_params
-        of.consecutive_failures = 3
-        emergency = of._get_adaptive_feature_params()
+        tracker = of.feature_tracker
+
+        tracker.consecutive_failures = 0
+        assert tracker.get_adaptive_params() == tracker.base_feature_params
+        tracker.consecutive_failures = 2
+        assert tracker.get_adaptive_params() == tracker.relaxed_feature_params
+        tracker.consecutive_failures = 3
+        emergency = tracker.get_adaptive_params()
         assert emergency["maxCorners"] == 500
 
-        of.flow_history = []
-        assert of._should_use_fallback() is False
-        of.flow_history = [{"flow_x": 1.0, "flow_y": 2.0, "dt": 0.1}]
-        assert of._should_use_fallback() is True
+        assert tracker.should_use_fallback(history_len=0) is False
+        assert tracker.should_use_fallback(history_len=1) is True
 
     def test_pre_process_and_basic_getters_setters(self):
         of = OpticalFlow()
@@ -87,12 +87,10 @@ class TestOpticalFlowHelpers:
     def test_feature_tracking_and_fallback_configuration_helpers(self):
         of = OpticalFlow()
         of.set_feature_tracking_params(
-            max_lifetime=10,
             min_threshold=7,
             search_interval=3,
         )
         params = of.get_feature_tracking_params()
-        assert params["max_lifetime"] == 10
         assert params["min_threshold"] == 7
         assert params["search_interval"] == 3
 
@@ -113,26 +111,28 @@ class TestOpticalFlowHelpers:
             base_block_size=5,
         )
         det = of.get_feature_detection_params()
-        assert det["base_params"]["maxCorners"] == 12
+        assert det["base_max_corners"] == 12
 
     def test_reset_feature_tracking_and_state(self):
         of = OpticalFlow()
-        of.tracked_features = np.array([[[1.0, 2.0]]], dtype=np.float32)
-        of.feature_lifetime = 4
-        of.consecutive_failures = 2
-        of.feature_recovery_counter = 1
-        of.flow_history = [{"flow_x": 1.0, "flow_y": 2.0, "dt": 0.1}]
+        of.feature_tracker.tracked_features = np.array(
+            [[[1.0, 2.0]]], dtype=np.float32
+        )
+        of.feature_tracker.feature_lifetime = 4
+        of.feature_tracker.consecutive_failures = 2
+        of.feature_tracker.feature_recovery_counter = 1
+        of.flow_history.add(1.0, 2.0, 0.1)
         of.roll_vector = 10.0
         of.pitch_vector = -5.0
 
         of.reset_feature_tracking()
         of.reset_state()
 
-        assert of.tracked_features is None
-        assert of.feature_lifetime == 0
-        assert of.consecutive_failures == 0
-        assert of.feature_recovery_counter == 0
-        assert of.flow_history == []
+        assert of.feature_tracker.tracked_features is None
+        assert of.feature_tracker.feature_lifetime == 0
+        assert of.feature_tracker.consecutive_failures == 0
+        assert of.feature_tracker.feature_recovery_counter == 0
+        assert len(of.flow_history) == 0
         assert of.get_roll_vector() == 0.0
         assert of.get_pitch_vector() == 0.0
 
@@ -153,8 +153,8 @@ class TestOpticalFlowHelpers:
         of = OpticalFlow()
         of.prev_image = np.zeros((20, 20), dtype=np.uint8)
         of.prev_image_time = 1.0
-        of.consecutive_failures = 1
-        of._add_to_history(1.5, -2.5, 0.1)
+        of.feature_tracker.consecutive_failures = 1
+        of.flow_history.add(1.5, -2.5, 0.1)
 
         frame = np.zeros((20, 20), dtype=np.uint8)
         with patch(
@@ -174,8 +174,7 @@ class TestOpticalFlowHelpers:
         of = OpticalFlow()
         of.prev_image = np.zeros((20, 20), dtype=np.uint8)
         of.prev_image_time = 1.0
-        of.consecutive_failures = 0
-        of.flow_history = []
+        of.feature_tracker.consecutive_failures = 0
         frame = np.zeros((20, 20), dtype=np.uint8)
 
         with patch(
@@ -188,4 +187,4 @@ class TestOpticalFlowHelpers:
         assert vx.size == 0
         assert vy.size == 0
         assert math.isclose(dt, 0.2, rel_tol=0.0, abs_tol=1e-9)
-        assert of.tracked_features is None
+        assert of.feature_tracker.tracked_features is None
