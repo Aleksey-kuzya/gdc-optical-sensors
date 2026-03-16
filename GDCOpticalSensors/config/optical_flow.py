@@ -4,7 +4,7 @@ GDCOpticalSensors.config.optical_flow
 This module contains the configuration for the OpticalFlow.
 """
 
-from typing import Tuple, Type
+from typing import Optional, Tuple, Type
 
 from pydantic import BaseModel, Field
 
@@ -288,6 +288,15 @@ class OpticalFlowKernelConfig(BaseModel):
 
     video_output_enable: bool = False
     debugger_enable: bool = False
+    # Путь к CSV с временами по этапам ядра (pre_process, get_features, lk,
+    # filter). Пусто = не писать.
+    kernel_latency_csv_path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Путь к CSV для записи времени по этапам ядра optical flow "
+            "(pre_process, get_features, lk, filter)."
+        ),
+    )
     eco_mode: bool = Field(
         default=True,
         description=(
@@ -313,6 +322,15 @@ class MavLinkFCConfig(BaseModel):
 
     name: str = "zhuk"
     url: str = "udpin:127.0.0.1:14551"
+
+    # Путь к CSV с временами по этапам (кадр → полётник). Пусто = не писать.
+    frame_latency_csv_path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Путь к CSV-файлу для записи времени кадра на каждом этапе "
+            "пайплайна. Если не задан, запись отключена."
+        ),
+    )
 
     # Параметры переподключения
     reconnect_enabled: bool = Field(

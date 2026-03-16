@@ -2,6 +2,8 @@
 MavLinkFlightController - MAVLink implementation for flight controller.
 """
 
+import csv
+import os
 import time
 from typing import Any, Dict
 
@@ -39,11 +41,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             *args: Additional arguments
             **kwargs: Additional keyword arguments
         """
-        # Извлекаем параметры переподключения из kwargs перед передачей в
+        # Извлекаем параметры, не передаваемые в MavLinkEntry, из kwargs перед
         # super()
         reconnect_enabled = kwargs.pop("reconnect_enabled", True)
         reconnect_timeout_s = kwargs.pop("reconnect_timeout_s", 3.0)
         reconnect_delay_s = kwargs.pop("reconnect_delay_s", 2.0)
+        kwargs.pop(
+            "frame_latency_csv_path", None
+        )  # используется из self._config.fc
 
         super().__init__(*args, **kwargs, heartbeat_wait=True)
         self._fc_online_last_time_s: float = None
@@ -59,6 +64,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._last_optical_flow_quality: int | None = None
         self._last_optical_flow_time_usec: int | None = None
         self._last_optical_flow_sent_monotonic_s: float | None = None
+        # Время от поступления кадра в алгоритм (launcher) до отправки на
+        # полётник (мс)
+        self._last_frame_to_fc_latency_ms: float | None = None
 
         self._config = OpticalFlowSyncConfigManager.load()
 
@@ -368,6 +376,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 if self._last_optical_flow_time_usec is not None
                 else "----"
             )
+            of_latency_ms_str = (
+                f"{self._last_frame_to_fc_latency_ms: .1f}"
+                if self._last_frame_to_fc_latency_ms is not None
+                else "----"
+            )
 
             self.logger.info(
                 "SERVICE STATUS | FC: %s armed=%s hb_age=%s ms "
@@ -376,7 +389,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 "last_attempt_age=%s ms | "
                 "RF: mode=%-7s short=%4s(age=%4s ms) "
                 "long=%4s(age=%4s ms) | "
-                "OF: x=%s y=%s q=%s t_usec=%s age=%s ms",
+                "OF: x=%s y=%s q=%s t_usec=%s age=%s ms frame_to_fc=%s ms",
                 fc_status,
                 armed_status,
                 hb_age_str,
@@ -396,9 +409,71 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 of_quality_str,
                 of_time_usec_str,
                 of_age_ms_str,
+                of_latency_ms_str,
             )
         except Exception as e:
             self.logger.error(f"Error logging rangefinder status: {e}")
+
+    def _write_frame_latency_csv(
+        self,
+        frame_received_ns: int,
+        processing_finished_ns: int | None,
+        fc_received_ns: int,
+        fc_sent_ns: int,
+    ):
+        """Пишет одну строку в CSV с временами по этапам пайплайна кадра."""
+        path = getattr(self._config.fc, "frame_latency_csv_path", None)
+        if not path:
+            return
+        processing_ms = (
+            (processing_finished_ns - frame_received_ns) / 1e6
+            if processing_finished_ns is not None
+            else ""
+        )
+        transfer_ms = (
+            (fc_received_ns - processing_finished_ns) / 1e6
+            if processing_finished_ns is not None
+            else ""
+        )
+        fc_ms = (fc_sent_ns - fc_received_ns) / 1e6
+        total_ms = (fc_sent_ns - frame_received_ns) / 1e6
+        try:
+            need_header = (
+                not os.path.exists(path) or os.path.getsize(path) == 0
+            )
+            with open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if need_header:
+                    w.writerow(
+                        [
+                            "frame_received_ns",
+                            "processing_finished_ns",
+                            "fc_received_ns",
+                            "fc_sent_ns",
+                            "processing_ms",
+                            "transfer_ms",
+                            "fc_ms",
+                            "total_ms",
+                        ]
+                    )
+                w.writerow(
+                    [
+                        frame_received_ns,
+                        (
+                            processing_finished_ns
+                            if processing_finished_ns is not None
+                            else ""
+                        ),
+                        fc_received_ns,
+                        fc_sent_ns,
+                        processing_ms,
+                        transfer_ms,
+                        fc_ms,
+                        total_ms,
+                    ]
+                )
+        except Exception as e:
+            self.logger.debug("Frame latency CSV write skipped: %s", e)
 
     @MavLinkEntry.callback(5.0, False)  # Explicitly disabled for this method
     def _process_optical_flow_message(self, msg):
@@ -406,7 +481,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         flow_x = int(msg.get_data().flow_x * 100)
         flow_y = int(msg.get_data().flow_y * 100)
         quality = int(msg.get_data().quality)
-        time_usec = int(msg.get_timestamp() * 1e3)
+        # msg.get_timestamp() — time.time_ns() в launcher (системное время, ns)
+        frame_entered_ns = msg.get_timestamp()
+        time_usec = int(frame_entered_ns / 1000)  # ns → usec для MAVLink
+
+        fc_received_ns = time.time_ns()
+        processing_finished_ns = getattr(
+            msg.get_data(), "processing_finished_time_ns", None
+        )
 
         msg_to_mavlink = self._conn.mav.optical_flow_encode(
             time_usec=time_usec,
@@ -419,6 +501,20 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             quality=quality,
         )
         self._conn.mav.send(msg_to_mavlink)
+
+        fc_sent_ns = time.time_ns()
+        # Задержка: от поступления кадра в алгоритм до выхода на полётник
+        # (системное время, межпроцесс)
+        self._last_frame_to_fc_latency_ms = (
+            fc_sent_ns - frame_entered_ns
+        ) / 1e6
+
+        self._write_frame_latency_csv(
+            frame_entered_ns,
+            processing_finished_ns,
+            fc_received_ns,
+            fc_sent_ns,
+        )
 
         self._last_optical_flow_x = flow_x
         self._last_optical_flow_y = flow_y

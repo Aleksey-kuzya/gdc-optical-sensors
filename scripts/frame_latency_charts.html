@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Frame latency — кадр → полётник</title>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
+  <script>
+    if (typeof ChartZoom !== 'undefined') Chart.register(ChartZoom);
+  </script>
+  <style>
+    :root {
+      --bg: #1a1b26;
+      --surface: #24283b;
+      --text: #c0caf5;
+      --muted: #565f89;
+      --accent: #7aa2f7;
+      --green: #9ece6a;
+      --orange: #e0af68;
+      --red: #f7768e;
+      --purple: #bb9af7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'JetBrains Mono', 'Fira Code', monospace;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 1rem;
+      min-height: 100vh;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 1rem; color: var(--accent); }
+    .controls {
+      background: var(--surface);
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1rem;
+    }
+    .controls label {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      cursor: pointer;
+    }
+    input[type="file"] {
+      font-family: inherit;
+      color: var(--muted);
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .stat {
+      background: var(--surface);
+      padding: 0.75rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+    }
+    .stat .value { color: var(--green); font-weight: bold; }
+    .stat .label { color: var(--muted); font-size: 0.75rem; }
+    .stats-table-wrap {
+      background: var(--surface);
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      overflow-x: auto;
+    }
+    .stats-table-wrap h3 { font-size: 0.9rem; margin: 0 0 0.5rem; color: var(--muted); }
+    table.stats-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    table.stats-table th, table.stats-table td {
+      padding: 0.35rem 0.5rem;
+      text-align: right;
+      border-bottom: 1px solid var(--muted);
+    }
+    table.stats-table th { color: var(--muted); font-weight: normal; }
+    table.stats-table td:first-child { text-align: left; color: var(--accent); }
+    table.stats-table .value { color: var(--green); }
+    .chart-wrap {
+      background: var(--surface);
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      position: relative;
+      height: 400px;
+    }
+    .chart-wrap h2 {
+      font-size: 0.9rem;
+      margin: 0 0 0.5rem;
+      color: var(--muted);
+    }
+    .chart-hint {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+      margin-bottom: 1rem;
+      display: block;
+    }
+    .no-data { color: var(--muted); padding: 2rem; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>Frame latency — кадр → полётник</h1>
+  <div class="controls">
+    <label>
+      <span>Frame latency CSV (кадр→полётник):</span>
+      <input type="file" id="csvFile" accept=".csv,text/csv">
+    </label>
+    <label>
+      <span>Kernel latency CSV (этапы ядра):</span>
+      <input type="file" id="kernelCsvFile" accept=".csv,text/csv">
+    </label>
+  </div>
+  <div class="stats" id="stats" style="display: none;"></div>
+  <div class="stats-table-wrap" id="statsTableFrame" style="display: none;">
+    <h3>Сводная статистика по полям (Frame latency)</h3>
+    <div id="statsTableFrameContent"></div>
+  </div>
+  <div class="chart-wrap" id="chartWrap">
+    <h2>Доли по этапам (мс) — сумма = total_ms</h2>
+    <canvas id="chartStages"></canvas>
+    <div id="noDataStages" class="no-data">Выберите Frame latency CSV</div>
+  </div>
+  <div class="chart-hint">Колёсико мыши — масштаб, перетаскивание — сдвиг. Два клика подряд (≈300 мс) — сброс.</div>
+  <div class="stats" id="kernelStats" style="display: none;"></div>
+  <div class="stats-table-wrap" id="statsTableKernel" style="display: none;">
+    <h3>Сводная статистика по полям (Kernel latency)</h3>
+    <div id="statsTableKernelContent"></div>
+  </div>
+  <div class="chart-wrap" id="kernelChartWrap">
+    <h2>Ядро: доли по этапам (мс) — сумма = total_kernel_ms</h2>
+    <canvas id="chartKernel"></canvas>
+    <div id="noDataKernel" class="no-data">Выберите Kernel latency CSV</div>
+  </div>
+  <div class="stats-table-wrap" id="exitReasonWrap" style="display: none;">
+    <h3>Причины завершения кадра (exit_reason)</h3>
+    <div id="exitReasonContent"></div>
+  </div>
+  <div class="chart-wrap" id="kernelDiagChartWrap">
+    <h2>Диагностика трекера: features / top-up / fallback</h2>
+    <canvas id="chartKernelDiag"></canvas>
+    <div id="noDataKernelDiag" class="no-data">Выберите Kernel latency CSV</div>
+  </div>
+  <div class="chart-hint">Колёсико мыши — масштаб, перетаскивание — сдвиг. Два клика подряд (≈300 мс) — сброс.</div>
+
+  <script>
+    function parseCsv(text) {
+      const lines = text.trim().split(/\r?\n/);
+      if (lines.length < 2) return [];
+      const header = lines[0].split(',').map(s => s.trim());
+      const rows = [];
+      for (let i = 1; i < lines.length; i++) {
+        const values = lines[i].split(',');
+        const row = {};
+        header.forEach((h, j) => {
+          let v = values[j] != null ? values[j].trim() : '';
+          if (v === '') row[h] = null;
+          else if (h.endsWith('_ns')) row[h] = parseInt(v, 10);
+          else if (h.endsWith('_ms')) row[h] = parseFloat(v);
+          else if (/^-?\d+(\.\d+)?$/.test(v)) row[h] = Number(v);
+          else row[h] = v;
+        });
+        rows.push(row);
+      }
+      return rows;
+    }
+
+    function statsForArr(arr) {
+      const valid = arr.filter(n => n != null && isFinite(n));
+      if (valid.length === 0) return null;
+      const sorted = [...valid].sort((a, b) => a - b);
+      const sum = valid.reduce((a, b) => a + b, 0);
+      return {
+        count: valid.length,
+        min: Math.min(...valid),
+        max: Math.max(...valid),
+        avg: sum / valid.length,
+        p50: sorted[Math.floor(sorted.length * 0.5)],
+        p95: sorted[Math.floor(sorted.length * 0.95)],
+        p99: sorted[Math.floor(sorted.length * 0.99)]
+      };
+    }
+
+    function computeColumnStats(rows, columns) {
+      const out = {};
+      columns.forEach(col => {
+        const arr = rows.map(r => {
+          const v = r[col];
+          return (v != null && v !== '' && isFinite(Number(v))) ? Number(v) : null;
+        }).filter(n => n != null);
+        const s = statsForArr(arr);
+        if (s) out[col] = s;
+      });
+      return out;
+    }
+
+    function computeStats(rows) {
+      const total = rows.map(r => r.total_ms).filter(n => n != null && isFinite(n));
+      const s = statsForArr(total);
+      if (!s) return null;
+      return {
+        count: s.count,
+        avg: s.avg.toFixed(2),
+        min: s.min.toFixed(2),
+        max: s.max.toFixed(2),
+        p50: s.p50.toFixed(2),
+        p95: s.p95.toFixed(2),
+        p99: s.p99.toFixed(2)
+      };
+    }
+
+    function computeStatsKernel(rows) {
+      const total = rows.map(r => {
+        const v = r.total_kernel_ms;
+        return (v != null && v !== '' && isFinite(Number(v))) ? Number(v) : null;
+      }).filter(n => n != null);
+      const s = statsForArr(total);
+      if (!s) return null;
+      return {
+        count: s.count,
+        avg: s.avg.toFixed(2),
+        min: s.min.toFixed(2),
+        max: s.max.toFixed(2),
+        p50: s.p50.toFixed(2),
+        p95: s.p95.toFixed(2),
+        p99: s.p99.toFixed(2)
+      };
+    }
+
+    function showStatsTable(containerId, tableWrapId, columnStats, fmt = (x) => Number(x).toFixed(3)) {
+      const wrap = document.getElementById(tableWrapId);
+      const container = document.getElementById(containerId);
+      if (!wrap || !container) return;
+      if (!columnStats || Object.keys(columnStats).length === 0) {
+        wrap.style.display = 'none';
+        return;
+      }
+      const cols = Object.keys(columnStats);
+      let html = '<table class="stats-table"><thead><tr><th>Поле</th><th>min</th><th>max</th><th>avg</th><th>p50</th><th>p95</th><th>p99</th></tr></thead><tbody>';
+      cols.forEach(col => {
+        const s = columnStats[col];
+        html += `<tr><td>${col}</td><td class="value">${fmt(s.min)}</td><td class="value">${fmt(s.max)}</td><td class="value">${fmt(s.avg)}</td><td class="value">${fmt(s.p50)}</td><td class="value">${fmt(s.p95)}</td><td class="value">${fmt(s.p99)}</td></tr>`;
+      });
+      html += '</tbody></table>';
+      container.innerHTML = html;
+      wrap.style.display = 'block';
+    }
+
+    let chartStages = null;
+    let chartKernel = null;
+    let chartKernelDiag = null;
+    const DBL_CLICK_MS = 300;
+    let lastClickFrame = 0;
+    let lastClickKernel = 0;
+    let lastClickKernelDiag = 0;
+
+    function drawChart(rows) {
+      const indices = rows.map((_, i) => i);
+      const processing = rows.map(r => r.processing_ms != null ? r.processing_ms : 0);
+      const transfer = rows.map(r => r.transfer_ms != null ? r.transfer_ms : 0);
+      const fc = rows.map(r => r.fc_ms != null ? r.fc_ms : 0);
+      const total = rows.map(r => r.total_ms != null ? r.total_ms : 0);
+
+      if (chartStages) chartStages.destroy();
+      document.getElementById('noDataStages').style.display = 'none';
+
+      chartStages = new Chart(document.getElementById('chartStages'), {
+        type: 'bar',
+        data: {
+          labels: indices,
+          datasets: [
+            {
+              label: 'processing_ms',
+              data: processing,
+              backgroundColor: 'rgba(122, 162, 247, 0.8)',
+              borderColor: '#7aa2f7',
+              borderWidth: 1,
+              stack: 'stack0'
+            },
+            {
+              label: 'transfer_ms',
+              data: transfer,
+              backgroundColor: 'rgba(158, 206, 106, 0.8)',
+              borderColor: '#9ece6a',
+              borderWidth: 1,
+              stack: 'stack0'
+            },
+            {
+              label: 'fc_ms',
+              data: fc,
+              backgroundColor: 'rgba(224, 175, 104, 0.8)',
+              borderColor: '#e0af68',
+              borderWidth: 1,
+              stack: 'stack0'
+            },
+            {
+              label: 'total_ms (сумма)',
+              data: total,
+              type: 'line',
+              borderColor: '#f7768e',
+              borderWidth: 2,
+              fill: false,
+              pointRadius: 0,
+              tension: 0.1,
+              order: 0
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#c0caf5', font: { family: 'JetBrains Mono, monospace' } } },
+            zoom: {
+              zoom: {
+                wheel: { enabled: true },
+                pinch: { enabled: true },
+                mode: 'xy'
+              },
+              pan: {
+                enabled: true,
+                mode: 'xy'
+              },
+              limits: { x: { min: 'original', max: 'original' }, y: { min: 0 } }
+            }
+          },
+          scales: {
+            x: {
+              stacked: true,
+              ticks: { color: '#565f89', maxTicksLimit: 30 }
+            },
+            y: {
+              stacked: true,
+              min: 0,
+              ticks: { color: '#565f89' }
+            }
+          },
+          onClick: (e, els) => {
+            const now = Date.now();
+            if (now - lastClickFrame < DBL_CLICK_MS && chartStages && chartStages.resetZoom) {
+              chartStages.resetZoom();
+              lastClickFrame = 0;
+            } else {
+              lastClickFrame = now;
+            }
+          }
+        }
+      });
+      // Чтобы колёсико не прокручивало страницу, а масштабировало график
+      const canvas = document.getElementById('chartStages');
+      canvas.addEventListener('wheel', function(e) {
+        if (chartStages && chartStages.resetZoom) e.preventDefault();
+      }, { passive: false });
+    }
+
+    function num(v) {
+      const n = parseFloat(v);
+      return (v != null && v !== '' && isFinite(n)) ? n : 0;
+    }
+
+    function drawChartKernel(rows) {
+      const indices = rows.map((_, i) => i);
+      const preProcess = rows.map(r => num(r.pre_process_ms));
+      const getFeatures = rows.map(r => num(r.get_features_ms));
+      const lk = rows.map(r => num(r.lk_ms));
+      const filter = rows.map(r => num(r.filter_ms));
+      const postLkUpdate = rows.map(r => num(r.post_lk_update_ms));
+      const outlierFilter = rows.map(r => num(r.outlier_filter_ms));
+      const total = rows.map(r => num(r.total_kernel_ms));
+      const hasDetailedBreakdown = rows.some(r =>
+        num(r.post_lk_update_ms) > 0 || num(r.outlier_filter_ms) > 0
+      );
+
+      if (chartKernel) chartKernel.destroy();
+      document.getElementById('noDataKernel').style.display = 'none';
+
+      const datasets = [
+        {
+          label: 'pre_process_ms',
+          data: preProcess,
+          backgroundColor: 'rgba(122, 162, 247, 0.8)',
+          borderColor: '#7aa2f7',
+          borderWidth: 1,
+          stack: 'stackKernel'
+        },
+        {
+          label: 'get_features_ms',
+          data: getFeatures,
+          backgroundColor: 'rgba(187, 154, 247, 0.8)',
+          borderColor: '#bb9af7',
+          borderWidth: 1,
+          stack: 'stackKernel'
+        },
+        {
+          label: 'lk_ms',
+          data: lk,
+          backgroundColor: 'rgba(158, 206, 106, 0.8)',
+          borderColor: '#9ece6a',
+          borderWidth: 1,
+          stack: 'stackKernel'
+        }
+      ];
+
+      if (hasDetailedBreakdown) {
+        datasets.push(
+          {
+            label: 'post_lk_update_ms',
+            data: postLkUpdate,
+            backgroundColor: 'rgba(224, 175, 104, 0.8)',
+            borderColor: '#e0af68',
+            borderWidth: 1,
+            stack: 'stackKernel'
+          },
+          {
+            label: 'outlier_filter_ms',
+            data: outlierFilter,
+            backgroundColor: 'rgba(247, 118, 142, 0.8)',
+            borderColor: '#f7768e',
+            borderWidth: 1,
+            stack: 'stackKernel'
+          },
+          {
+            label: 'filter_ms (legacy, lk→filter_end)',
+            data: filter,
+            type: 'line',
+            borderColor: '#565f89',
+            borderDash: [6, 4],
+            borderWidth: 1.5,
+            fill: false,
+            pointRadius: 0,
+            tension: 0.1,
+            order: 1
+          }
+        );
+      } else {
+        datasets.push({
+          label: 'filter_ms',
+          data: filter,
+          backgroundColor: 'rgba(224, 175, 104, 0.8)',
+          borderColor: '#e0af68',
+          borderWidth: 1,
+          stack: 'stackKernel'
+        });
+      }
+
+      datasets.push({
+        label: 'total_kernel_ms',
+        data: total,
+        type: 'line',
+        borderColor: '#73daca',
+        borderWidth: 2,
+        fill: false,
+        pointRadius: 0,
+        tension: 0.1,
+        order: 0
+      });
+
+      chartKernel = new Chart(document.getElementById('chartKernel'), {
+        type: 'bar',
+        data: {
+          labels: indices,
+          datasets
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#c0caf5', font: { family: 'JetBrains Mono, monospace' } } },
+            zoom: {
+              zoom: {
+                wheel: { enabled: true },
+                pinch: { enabled: true },
+                mode: 'xy'
+              },
+              pan: {
+                enabled: true,
+                mode: 'xy'
+              },
+              limits: { x: { min: 'original', max: 'original' }, y: { min: 0 } }
+            }
+          },
+          scales: {
+            x: {
+              stacked: true,
+              ticks: { color: '#565f89', maxTicksLimit: 30 }
+            },
+            y: {
+              stacked: true,
+              min: 0,
+              ticks: { color: '#565f89' }
+            }
+          },
+          onClick: (e, els) => {
+            const now = Date.now();
+            if (now - lastClickKernel < DBL_CLICK_MS && chartKernel && chartKernel.resetZoom) {
+              chartKernel.resetZoom();
+              lastClickKernel = 0;
+            } else {
+              lastClickKernel = now;
+            }
+          }
+        }
+      });
+      const canvasK = document.getElementById('chartKernel');
+      canvasK.addEventListener('wheel', function(e) {
+        if (chartKernel && chartKernel.resetZoom) e.preventDefault();
+      }, { passive: false });
+    }
+
+    function showExitReasonTable(rows) {
+      const wrap = document.getElementById('exitReasonWrap');
+      const container = document.getElementById('exitReasonContent');
+      if (!wrap || !container) return;
+      const counts = {};
+      rows.forEach(r => {
+        const key = (r.exit_reason == null || r.exit_reason === '') ? 'unknown' : String(r.exit_reason);
+        counts[key] = (counts[key] || 0) + 1;
+      });
+      const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+      if (entries.length === 0) {
+        wrap.style.display = 'none';
+        return;
+      }
+      let html = '<table class="stats-table"><thead><tr><th>Причина</th><th>count</th><th>%</th></tr></thead><tbody>';
+      entries.forEach(([reason, count]) => {
+        const pct = (count * 100 / rows.length).toFixed(2);
+        html += `<tr><td>${reason}</td><td class="value">${count}</td><td class="value">${pct}</td></tr>`;
+      });
+      html += '</tbody></table>';
+      container.innerHTML = html;
+      wrap.style.display = 'block';
+    }
+
+    function drawKernelDiagChart(rows) {
+      const indices = rows.map((_, i) => i);
+      const corners0 = rows.map(r => num(r.corners0_count));
+      const lkValid = rows.map(r => num(r.lk_valid_count));
+      const trackedAfterUpdate = rows.map(r => num(r.tracked_after_update_count));
+      const topupAdded = rows.map(r => num(r.topup_added_count));
+      const fallbackUsed = rows.map(r => num(r.fallback_used));
+      const trackingReset = rows.map(r => num(r.tracking_reset));
+
+      if (chartKernelDiag) chartKernelDiag.destroy();
+      document.getElementById('noDataKernelDiag').style.display = 'none';
+
+      chartKernelDiag = new Chart(document.getElementById('chartKernelDiag'), {
+        type: 'line',
+        data: {
+          labels: indices,
+          datasets: [
+            {
+              label: 'corners0_count',
+              data: corners0,
+              borderColor: '#7aa2f7',
+              backgroundColor: 'rgba(122, 162, 247, 0.15)',
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0.1
+            },
+            {
+              label: 'lk_valid_count',
+              data: lkValid,
+              borderColor: '#9ece6a',
+              backgroundColor: 'rgba(158, 206, 106, 0.15)',
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0.1
+            },
+            {
+              label: 'tracked_after_update_count',
+              data: trackedAfterUpdate,
+              borderColor: '#bb9af7',
+              backgroundColor: 'rgba(187, 154, 247, 0.15)',
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0.1
+            },
+            {
+              label: 'topup_added_count',
+              data: topupAdded,
+              borderColor: '#e0af68',
+              backgroundColor: 'rgba(224, 175, 104, 0.2)',
+              borderWidth: 2,
+              pointRadius: 0,
+              tension: 0.1
+            },
+            {
+              label: 'fallback_used (0/1)',
+              data: fallbackUsed,
+              borderColor: '#f7768e',
+              borderDash: [6, 4],
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0
+            },
+            {
+              label: 'tracking_reset (0/1)',
+              data: trackingReset,
+              borderColor: '#565f89',
+              borderDash: [3, 3],
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#c0caf5', font: { family: 'JetBrains Mono, monospace' } } },
+            zoom: {
+              zoom: {
+                wheel: { enabled: true },
+                pinch: { enabled: true },
+                mode: 'xy'
+              },
+              pan: {
+                enabled: true,
+                mode: 'xy'
+              },
+              limits: { x: { min: 'original', max: 'original' }, y: { min: 0 } }
+            }
+          },
+          scales: {
+            x: { ticks: { color: '#565f89', maxTicksLimit: 30 } },
+            y: { min: 0, ticks: { color: '#565f89' } }
+          },
+          onClick: () => {
+            const now = Date.now();
+            if (now - lastClickKernelDiag < DBL_CLICK_MS && chartKernelDiag && chartKernelDiag.resetZoom) {
+              chartKernelDiag.resetZoom();
+              lastClickKernelDiag = 0;
+            } else {
+              lastClickKernelDiag = now;
+            }
+          }
+        }
+      });
+      const canvasDiag = document.getElementById('chartKernelDiag');
+      canvasDiag.addEventListener('wheel', function(e) {
+        if (chartKernelDiag && chartKernelDiag.resetZoom) e.preventDefault();
+      }, { passive: false });
+    }
+
+    function showStats(stats) {
+      const el = document.getElementById('stats');
+      el.style.display = 'grid';
+      el.innerHTML = `
+        <div class="stat"><span class="value">${stats.count}</span><div class="label">кадров</div></div>
+        <div class="stat"><span class="value">${stats.avg}</span><div class="label">avg ms</div></div>
+        <div class="stat"><span class="value">${stats.min}</span><div class="label">min ms</div></div>
+        <div class="stat"><span class="value">${stats.max}</span><div class="label">max ms</div></div>
+        <div class="stat"><span class="value">${stats.p50}</span><div class="label">P50 ms</div></div>
+        <div class="stat"><span class="value">${stats.p95}</span><div class="label">P95 ms</div></div>
+        <div class="stat"><span class="value">${stats.p99}</span><div class="label">P99 ms</div></div>
+      `;
+    }
+
+    function showStatsKernel(stats) {
+      const el = document.getElementById('kernelStats');
+      el.style.display = 'grid';
+      el.innerHTML = `
+        <div class="stat"><span class="value">${stats.count}</span><div class="label">кадров</div></div>
+        <div class="stat"><span class="value">${stats.avg}</span><div class="label">avg total_kernel ms</div></div>
+        <div class="stat"><span class="value">${stats.min}</span><div class="label">min ms</div></div>
+        <div class="stat"><span class="value">${stats.max}</span><div class="label">max ms</div></div>
+        <div class="stat"><span class="value">${stats.p50}</span><div class="label">P50 ms</div></div>
+        <div class="stat"><span class="value">${stats.p95}</span><div class="label">P95 ms</div></div>
+        <div class="stat"><span class="value">${stats.p99}</span><div class="label">P99 ms</div></div>
+      `;
+    }
+
+    document.getElementById('csvFile').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const rows = parseCsv(ev.target.result);
+        if (rows.length === 0) {
+          document.getElementById('noDataStages').style.display = 'block';
+          document.getElementById('noDataStages').textContent = 'Нет данных в CSV';
+          return;
+        }
+        const stats = computeStats(rows);
+        if (stats) showStats(stats);
+        const colStats = computeColumnStats(rows, ['processing_ms', 'transfer_ms', 'fc_ms', 'total_ms']);
+        showStatsTable('statsTableFrameContent', 'statsTableFrame', colStats);
+        drawChart(rows);
+      };
+      reader.readAsText(file, 'UTF-8');
+    });
+
+    document.getElementById('kernelCsvFile').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const rows = parseCsv(ev.target.result);
+        if (rows.length === 0) {
+          document.getElementById('noDataKernel').style.display = 'block';
+          document.getElementById('noDataKernel').textContent = 'Нет данных в CSV';
+          document.getElementById('statsTableKernel').style.display = 'none';
+          return;
+        }
+        const stats = computeStatsKernel(rows);
+        if (stats) showStatsKernel(stats);
+        const kernelMsColumns = rows[0] && typeof rows[0] === 'object'
+          ? Object.keys(rows[0]).filter(k => k.endsWith('_ms'))
+          : ['pre_process_ms', 'get_features_ms', 'lk_ms', 'filter_ms', 'total_kernel_ms'];
+        const colStats = computeColumnStats(rows, kernelMsColumns);
+        showStatsTable('statsTableKernelContent', 'statsTableKernel', colStats, (x) => Number(x).toFixed(3));
+        drawChartKernel(rows);
+        showExitReasonTable(rows);
+        drawKernelDiagChart(rows);
+      };
+      reader.readAsText(file, 'UTF-8');
+    });
+  </script>
+</body>
+</html>

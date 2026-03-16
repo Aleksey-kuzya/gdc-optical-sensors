@@ -1,5 +1,6 @@
+from dataclasses import dataclass
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -149,8 +150,15 @@ class FeatureTracker:
             and history_len > 0
         )
 
-    def get_or_detect(self, prev_image: np.ndarray) -> Optional[np.ndarray]:
-        """Get existing features or detect new ones."""
+    def get_or_detect(
+        self, prev_image: np.ndarray
+    ) -> Tuple[Optional[np.ndarray], bool]:
+        """Get existing features or detect new ones.
+
+        Returns:
+            (corners, detected_new), where detected_new=1 when
+            goodFeaturesToTrack was executed on this frame.
+        """
         if self.tracked_features is None:
             need_new = True
         elif (
@@ -182,22 +190,31 @@ class FeatureTracker:
                 "Detected new features: "
                 f"{len(corners) if corners is not None else 0}"
             )
-            return corners
+            return corners, True
         else:
             corners = self.tracked_features
             self.feature_lifetime += 1
-            return corners
+            return corners, False
 
     def update_after_lk(
         self,
         good_new: np.ndarray,
         prev_image: np.ndarray,
         feature_params: dict,
-    ):
+    ) -> Dict[str, int]:
         """Update tracked features after successful LK tracking and perform
         top-up."""
+        stats: Dict[str, int] = {
+            "tracked_after_lk_count": 0,
+            "topup_requested": 0,
+            "topup_need_count": 0,
+            "topup_add_max": 0,
+            "topup_added_count": 0,
+            "tracked_after_update_count": 0,
+        }
         if len(good_new) > 0:
             self.tracked_features = good_new.reshape(-1, 1, 2)
+            stats["tracked_after_lk_count"] = int(len(good_new))
             self.logger.debug(
                 f"Updated tracked features: {len(good_new)} features"
             )
@@ -210,15 +227,18 @@ class FeatureTracker:
                 and len(self.tracked_features)
                 < self.feature_tracking_config.topup_min_count
             ):
+                stats["topup_requested"] = 1
                 need = self.feature_tracking_config.topup_target_count - len(
                     self.tracked_features
                 )
+                stats["topup_need_count"] = int(max(0, need))
                 add_max = int(
                     min(
                         self.feature_tracking_config.topup_max_add,
                         max(0, need),
                     )
                 )
+                stats["topup_add_max"] = add_max
                 if add_max > 0:
                     new_pts = self._topup_features(
                         prev_image,
@@ -227,6 +247,7 @@ class FeatureTracker:
                         add_max,
                     )
                     if new_pts is not None and len(new_pts) > 0:
+                        stats["topup_added_count"] = int(len(new_pts))
                         self.tracked_features = np.vstack(
                             [self.tracked_features, new_pts]
                         )
@@ -234,6 +255,10 @@ class FeatureTracker:
                             f"Top-up features: +{len(new_pts)}, "
                             f"total={len(self.tracked_features)}"
                         )
+            stats["tracked_after_update_count"] = int(
+                len(self.tracked_features)
+            )
+        return stats
 
     def record_failure(self):
         """Record a tracking failure."""
@@ -296,6 +321,23 @@ class FeatureTracker:
         return new_pts
 
 
+@dataclass
+class ProcessFrameContext:
+    """Per-frame data shared across linear optical-flow stages."""
+
+    curr_image_grey: np.ndarray
+    capture_time: float
+    dt: float = 0.0
+    corners0: Optional[np.ndarray] = None
+    corners1: Optional[np.ndarray] = None
+    st: Optional[np.ndarray] = None
+    err: Optional[np.ndarray] = None
+    good_new: Optional[np.ndarray] = None
+    good_old: Optional[np.ndarray] = None
+    good_errors: Optional[np.ndarray] = None
+    flow_vectors: Optional[np.ndarray] = None
+
+
 class OpticalFlow:
     """Optical flow calculator using Lucas-Kanade tracking with fallback
     prediction."""
@@ -331,101 +373,114 @@ class OpticalFlow:
         self.feature_tracker = FeatureTracker(
             config.feature_detection, config.tracking, config.fallback
         )
+        # Метки времени по этапам ядра для CSV (time.time_ns()), заполняются
+        # при каждом вызове
+        self._last_kernel_timings: Optional[dict] = None
 
     def pre_process(self, curr_image_grey: np.ndarray) -> np.ndarray:
         """Apply Gaussian blur preprocessing."""
-        return cv2.GaussianBlur(
+        t0 = time.time_ns()
+        out = cv2.GaussianBlur(
             curr_image_grey, self.config.gaussian_blur_kernel, 0
         )
+        self._last_kernel_timings = {}
+        self._last_kernel_timings["pre_process_start_ns"] = t0
+        self._last_kernel_timings["pre_process_end_ns"] = time.time_ns()
+        return out
 
-    def process(
-        self, curr_image_grey: np.ndarray, capture_time: float
-    ) -> Tuple[
-        Optional[np.ndarray],
-        Optional[np.ndarray],
-        Optional[np.ndarray],
-        Optional[float],
-    ]:
-        """
-        Compute optical flow using Lucas-Kanade with fallback prediction.
+    def _empty_flow_result(
+        self, dt: float
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        return np.array([]), np.array([]), np.array([]), float(dt)
 
-        Args:
-            curr_image_grey: Grayscale input image
-            capture_time: Capture timestamp (seconds)
+    def _init_process_timings(self):
+        if self._last_kernel_timings is None:
+            self._last_kernel_timings = {}
+        self._last_kernel_timings["process_start_ns"] = time.time_ns()
+        self._last_kernel_timings["tracked_features_before_get_count"] = int(
+            self.feature_tracker.tracked_features_count
+        )
+        self._last_kernel_timings["tracked_features_after_get_count"] = int(
+            self.feature_tracker.tracked_features_count
+        )
+        self._last_kernel_timings["get_features_detected_new"] = 0
+        self._last_kernel_timings["corners0_count"] = 0
+        self._last_kernel_timings["lk_valid_count"] = 0
+        self._last_kernel_timings["tracked_after_lk_count"] = 0
+        self._last_kernel_timings["topup_requested"] = 0
+        self._last_kernel_timings["topup_need_count"] = 0
+        self._last_kernel_timings["topup_add_max"] = 0
+        self._last_kernel_timings["topup_added_count"] = 0
+        self._last_kernel_timings["tracked_after_update_count"] = 0
+        self._last_kernel_timings["flow_vectors_count"] = 0
+        self._last_kernel_timings["fallback_used"] = 0
+        self._last_kernel_timings["tracking_reset"] = 0
+        self._last_kernel_timings["exit_reason"] = "unknown"
 
-        Returns:
-            Tuple of (flow_points, flow_vectors_x, flow_vectors_y, dt)
-        """
-        # First frame: no optical flow possible
-        if self.prev_image is None:
-            self.prev_image = curr_image_grey
-            self.prev_image_time = capture_time
-            self.logger.warning(
-                "No previous image available for optical flow calculation"
-            )
-            return np.array([]), np.array([]), np.array([]), 0.0
+    def _update_prev_frame(self, ctx: ProcessFrameContext) -> float:
+        dt = ctx.capture_time - self.prev_image_time
+        self.prev_image = ctx.curr_image_grey
+        self.prev_image_time = ctx.capture_time
+        return dt
 
-        # Get features (or detect new ones)
-        corners0 = self.feature_tracker.get_or_detect(self.prev_image)
+    def _get_or_detect_features(self, ctx: ProcessFrameContext):
+        corners0, detected_new = self.feature_tracker.get_or_detect(
+            self.prev_image
+        )
+        ctx.corners0 = corners0
+        self._last_kernel_timings["get_features_detected_new"] = int(
+            detected_new
+        )
+        self._last_kernel_timings["tracked_features_after_get_count"] = int(
+            self.feature_tracker.tracked_features_count
+        )
+        self._last_kernel_timings["corners0_count"] = int(
+            len(corners0) if corners0 is not None else 0
+        )
+        self._last_kernel_timings["get_features_end_ns"] = time.time_ns()
 
-        # No corners: try fallback or fail gracefully
-        if corners0 is None or len(corners0) == 0:
-            dt = capture_time - self.prev_image_time
-            self.prev_image = curr_image_grey
-            self.prev_image_time = capture_time
-            self.feature_tracker.record_failure()
-
-            if self.feature_tracker.should_use_fallback(
-                len(self.flow_history)
-            ):
-                predicted_x, predicted_y = self.flow_history.predict(dt)
-                self.logger.debug(
-                    "Using predicted flow: x=%.3f, y=%.3f",
-                    predicted_x,
-                    predicted_y,
-                )
-                self.roll_vector = predicted_x
-                self.pitch_vector = predicted_y
-                return np.array([]), np.array([]), np.array([]), dt
-            else:
-                self.feature_tracker.reset()
-                self.logger.warning(
-                    "No corners detected and no fallback available"
-                )
-                return np.array([]), np.array([]), np.array([]), dt
-
-        # Compute Lucas-Kanade optical flow
+    def _lk_params(self) -> dict:
         lk_config = self.config.lk
         criteria = (
             cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
             lk_config.max_iterations,
             lk_config.epsilon,
         )
-        lk_params = dict(
+        return dict(
             winSize=lk_config.win_size,
             maxLevel=lk_config.max_level,
             criteria=criteria,
         )
 
+    def _run_lk(self, ctx: ProcessFrameContext, lk_params: dict):
         corners1, st, err = cv2.calcOpticalFlowPyrLK(
-            self.prev_image, curr_image_grey, corners0, None, **lk_params
+            self.prev_image,
+            ctx.curr_image_grey,
+            ctx.corners0,
+            None,
+            **lk_params,
         )
 
         # Retry if too few points were tracked
         if np.sum(st) < 10:
             corners1, st, err = cv2.calcOpticalFlowPyrLK(
-                self.prev_image, curr_image_grey, corners0, None, **lk_params
+                self.prev_image,
+                ctx.curr_image_grey,
+                ctx.corners0,
+                None,
+                **lk_params,
             )
+        self._last_kernel_timings["lk_valid_count"] = int(np.sum(st))
 
         # Optional: reverse flow validation
         if self.config.rev_flow_enabled:
             valid_indices = st.ravel() == 1
             if np.sum(valid_indices) > 0:
                 valid_corners1 = corners1[valid_indices]
-                valid_corners0 = corners0[valid_indices]
+                valid_corners0 = ctx.corners0[valid_indices]
 
                 rev_corners1, stRev, errRev = cv2.calcOpticalFlowPyrLK(
-                    curr_image_grey,
+                    ctx.curr_image_grey,
                     self.prev_image,
                     valid_corners1,
                     valid_corners0,
@@ -452,69 +507,167 @@ class OpticalFlow:
 
                 st[valid_indices][:min_length] = new_status.reshape(-1, 1)
 
+        ctx.corners1 = corners1
+        ctx.st = st
+        ctx.err = err
+        self._last_kernel_timings["lk_end_ns"] = time.time_ns()
+
+    def _handle_failure_with_optional_fallback(
+        self,
+        ctx: ProcessFrameContext,
+        *,
+        fallback_exit_reason: str,
+        fallback_log_prefix: str,
+        reset_exit_reason: str,
+        reset_log_message: str,
+        reset_log_level: str,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        self._last_kernel_timings["process_end_ns"] = time.time_ns()
+        if self.feature_tracker.should_use_fallback(len(self.flow_history)):
+            self._last_kernel_timings["fallback_used"] = 1
+            self._last_kernel_timings["exit_reason"] = fallback_exit_reason
+            predicted_x, predicted_y = self.flow_history.predict(ctx.dt)
+            self.logger.debug(
+                f"{fallback_log_prefix}: x={predicted_x: .3f}, "
+                f"y={predicted_y: .3f}"
+            )
+            self.roll_vector = predicted_x
+            self.pitch_vector = predicted_y
+            return self._empty_flow_result(ctx.dt)
+
+        self.feature_tracker.reset()
+        self._last_kernel_timings["tracking_reset"] = 1
+        self._last_kernel_timings["exit_reason"] = reset_exit_reason
+        if reset_log_level == "warning":
+            self.logger.warning(reset_log_message)
+        else:
+            self.logger.debug(reset_log_message)
+        return self._empty_flow_result(ctx.dt)
+
+    def process(
+        self, curr_image_grey: np.ndarray, capture_time: float
+    ) -> Tuple[
+        Optional[np.ndarray],
+        Optional[np.ndarray],
+        Optional[np.ndarray],
+        Optional[float],
+    ]:
+        """
+        Compute optical flow using Lucas-Kanade with fallback prediction.
+
+        Args:
+            curr_image_grey: Grayscale input image
+            capture_time: Capture timestamp (seconds)
+
+        Returns:
+            Tuple of (flow_points, flow_vectors_x, flow_vectors_y, dt)
+        """
+        self._init_process_timings()
+        ctx = ProcessFrameContext(
+            curr_image_grey=curr_image_grey, capture_time=capture_time
+        )
+
+        # First frame: no optical flow possible
+        if self.prev_image is None:
+            self.prev_image = ctx.curr_image_grey
+            self.prev_image_time = ctx.capture_time
+            self._last_kernel_timings["exit_reason"] = "first_frame"
+            self._last_kernel_timings["process_end_ns"] = time.time_ns()
+            self.logger.warning(
+                "No previous image available for optical flow calculation"
+            )
+            return self._empty_flow_result(0.0)
+
+        # Get features (or detect new ones)
+        self._get_or_detect_features(ctx)
+
+        # No corners: try fallback or fail gracefully
+        if ctx.corners0 is None or len(ctx.corners0) == 0:
+            ctx.dt = self._update_prev_frame(ctx)
+            self.feature_tracker.record_failure()
+            return self._handle_failure_with_optional_fallback(
+                ctx,
+                fallback_exit_reason="no_corners_fallback",
+                fallback_log_prefix="Using predicted flow",
+                reset_exit_reason="no_corners_reset",
+                reset_log_message=(
+                    "No corners detected and no fallback available"
+                ),
+                reset_log_level="warning",
+            )
+
+        # Lucas-Kanade optical flow
+        lk_params = self._lk_params()
+        self._run_lk(ctx, lk_params)
+
         # Update prev_image
-        dt = capture_time - self.prev_image_time
-        self.prev_image = curr_image_grey
-        self.prev_image_time = capture_time
+        ctx.dt = self._update_prev_frame(ctx)
 
         # Extract successfully tracked points
-        good_new = corners1[st.ravel() == 1]
-        good_old = corners0[st.ravel() == 1]
-        good_errors = err[st.ravel() == 1]
+        valid_mask = ctx.st.ravel() == 1
+        ctx.good_new = ctx.corners1[valid_mask]
+        ctx.good_old = ctx.corners0[valid_mask]
+        ctx.good_errors = ctx.err[valid_mask]
 
         # Update tracker
-        if len(good_new) > 0:
+        if len(ctx.good_new) > 0:
             feature_params = self.feature_tracker.get_adaptive_params()
-            self.feature_tracker.update_after_lk(
-                good_new, self.prev_image, feature_params
+            update_stats = self.feature_tracker.update_after_lk(
+                ctx.good_new, self.prev_image, feature_params
             )
+            self._last_kernel_timings.update(update_stats)
+            self._last_kernel_timings["post_lk_update_end_ns"] = time.time_ns()
         else:
             self.feature_tracker.record_failure()
-            if self.feature_tracker.should_use_fallback(
-                len(self.flow_history)
-            ):
-                predicted_x, predicted_y = self.flow_history.predict(dt)
-                self.logger.debug(
-                    "Tracking failed, using predicted flow: x=%.3f, y=%.3f",
-                    predicted_x,
-                    predicted_y,
-                )
-                self.roll_vector = predicted_x
-                self.pitch_vector = predicted_y
-                return np.array([]), np.array([]), np.array([]), dt
-            else:
-                self.feature_tracker.reset()
-                self.logger.debug(
+            return self._handle_failure_with_optional_fallback(
+                ctx,
+                fallback_exit_reason="track_failed_fallback",
+                fallback_log_prefix="Tracking failed, using predicted flow",
+                reset_exit_reason="track_failed_reset",
+                reset_log_message=(
                     "Failed to track features and no fallback available"
-                )
-                return np.array([]), np.array([]), np.array([]), dt
+                ),
+                reset_log_level="debug",
+            )
 
         # Sanity check
-        if good_new.shape != good_old.shape or good_new.shape[0] == 0:
+        if (
+            ctx.good_new.shape != ctx.good_old.shape
+            or ctx.good_new.shape[0] == 0
+        ):
+            self._last_kernel_timings["exit_reason"] = "invalid_point_shapes"
+            self._last_kernel_timings["process_end_ns"] = time.time_ns()
             self.logger.warning(
-                f"No valid points tracked: new={good_new.shape}, "
-                f"old={good_old.shape}, errors={good_errors.shape}"
+                f"No valid points tracked: new={ctx.good_new.shape}, "
+                f"old={ctx.good_old.shape}, errors={ctx.good_errors.shape}"
             )
-            return np.array([]), np.array([]), np.array([]), dt
+            return self._empty_flow_result(ctx.dt)
 
         # Compute flow vectors
-        flow_vectors = (good_new - good_old).reshape(-1, 2)
+        ctx.flow_vectors = (ctx.good_new - ctx.good_old).reshape(-1, 2)
 
-        if len(flow_vectors) == 0:
+        if len(ctx.flow_vectors) == 0:
+            self._last_kernel_timings["exit_reason"] = "empty_flow_vectors"
+            self._last_kernel_timings["process_end_ns"] = time.time_ns()
             self.logger.warning("No points successfully tracked")
-            return np.array([]), np.array([]), np.array([]), dt
+            return self._empty_flow_result(ctx.dt)
+        self._last_kernel_timings["flow_vectors_count"] = int(
+            len(ctx.flow_vectors)
+        )
 
         self.logger.debug(
-            f"good_new shape={good_new.shape}, "
-            f"good_old shape={good_old.shape}, "
-            f"good_errors shape={good_errors.shape}, "
-            f"flow_vectors shape={flow_vectors.shape}"
+            f"good_new shape={ctx.good_new.shape}, "
+            f"good_old shape={ctx.good_old.shape}, "
+            f"good_errors shape={ctx.good_errors.shape}, "
+            f"flow_vectors shape={ctx.flow_vectors.shape}"
         )
 
         # Filter outliers and compute weighted average
+        self._last_kernel_timings["filter_start_ns"] = time.time_ns()
         flow_x, flow_y = self._filter_outliers_and_average(
-            flow_vectors, good_errors
+            ctx.flow_vectors, ctx.good_errors
         )
+        self._last_kernel_timings["filter_end_ns"] = time.time_ns()
 
         # Apply amplification
         flow_x = flow_x * self.config.amplification_factor
@@ -523,10 +676,10 @@ class OpticalFlow:
         # Ensure native Python types for JSON serialization
         flow_x = float(flow_x)
         flow_y = float(flow_y)
-        dt = float(dt)
+        ctx.dt = float(ctx.dt)
 
         # Log metrics
-        original_count = len(flow_vectors)
+        original_count = len(ctx.flow_vectors)
         self.logger.debug(
             "Flow: X=%.3f, Y=%.3f, Features=%d, Lifetime=%s, Amplification=%s",
             flow_x,
@@ -539,13 +692,15 @@ class OpticalFlow:
         # Store results and history
         self.roll_vector = flow_x
         self.pitch_vector = flow_y
-        self.flow_history.add(flow_x, flow_y, dt)
+        self.flow_history.add(flow_x, flow_y, ctx.dt)
 
         # Return flow components
-        flow_vectors_x = flow_vectors[:, 0]
-        flow_vectors_y = flow_vectors[:, 1]
+        flow_vectors_x = ctx.flow_vectors[:, 0]
+        flow_vectors_y = ctx.flow_vectors[:, 1]
 
-        return good_new, flow_vectors_x, flow_vectors_y, dt
+        self._last_kernel_timings["exit_reason"] = "ok"
+        self._last_kernel_timings["process_end_ns"] = time.time_ns()
+        return ctx.good_new, flow_vectors_x, flow_vectors_y, ctx.dt
 
     def _filter_outliers_and_average(
         self, flow_vectors: np.ndarray, good_errors: np.ndarray
@@ -708,6 +863,13 @@ class OpticalFlow:
             "base_min_distance": self.config.feature_detection.min_distance,
             "base_block_size": self.config.feature_detection.block_size,
         }
+
+    def get_last_kernel_timings(self) -> Optional[dict]:
+        """Возвращает словарь меток времени по этапам ядра за последний вызов
+        (pre_process + process). Ключи: pre_process_start_ns,
+        pre_process_end_ns, process_start_ns, get_features_end_ns, lk_end_ns,
+        filter_end_ns, process_end_ns. None если замеры не собирались."""
+        return self._last_kernel_timings
 
     def get_flow_points(self) -> List[dict]:
         pass

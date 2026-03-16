@@ -2,6 +2,8 @@ import dataclasses
 from enum import Enum
 from typing import Optional
 
+import numpy as np
+
 
 class CommandType(Enum):
     SUSPEND = 1
@@ -12,8 +14,6 @@ class CommandType(Enum):
 class CommandData:
     time_usec: int
     command: str
-
-import numpy as np
 
 
 @dataclasses.dataclass
@@ -26,6 +26,9 @@ class OpticalFlowData:
     flow_comp_m_y: int
     ground_distance: float
     quality: int
+    # Системное время (time.time_ns()) по окончании обработки кадра в launcher
+    # (для CSV по этапам)
+    processing_finished_time_ns: Optional[int] = None
 
 
 @dataclasses.dataclass

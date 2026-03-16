@@ -1,0 +1,124 @@
+"""
+Запись CSV с временами по этапам ядра optical flow (pre_process, get_features,
+lk, filter, total). Отдельный файл от frame-to-FC latency.
+"""
+
+import csv
+import os
+from typing import Optional
+
+
+def write_kernel_latency_row(
+    path: str,
+    frame_entered_ns: int,
+    timings: dict,
+    need_header: bool = False,
+) -> None:
+    """Пишет одну строку в CSV с временами по этапам ядра.
+
+    Args:
+        path: путь к CSV-файлу
+        frame_entered_ns: системное время входа кадра (time.time_ns())
+        timings: словарь из get_last_kernel_timings(): pre_process_start_ns,
+            pre_process_end_ns, process_start_ns, get_features_end_ns,
+            lk_end_ns, filter_end_ns, process_end_ns (часть ключей может
+            отсутствовать)
+        need_header: если True, записать заголовок перед строкой
+    """
+    if not path or not timings:
+        return
+
+    def _ns(key: str) -> Optional[int]:
+        return timings.get(key)
+
+    def _ms(start_key: str, end_key: str) -> str:
+        s, e = _ns(start_key), _ns(end_key)
+        if s is not None and e is not None and e >= s:
+            return f"{(e - s) / 1e6: .3f}"
+        return ""
+
+    process_end = _ns("process_end_ns") or 0
+    pre_process_ms = _ms("pre_process_start_ns", "pre_process_end_ns")
+    get_features_ms = _ms("process_start_ns", "get_features_end_ns")
+    lk_ms = _ms("get_features_end_ns", "lk_end_ns")
+    filter_ms = _ms("lk_end_ns", "filter_end_ns")
+    post_lk_update_ms = _ms("lk_end_ns", "post_lk_update_end_ns")
+    outlier_filter_ms = _ms("filter_start_ns", "filter_end_ns")
+    total_kernel_ms = ""
+    if frame_entered_ns and process_end:
+        total_kernel_ms = f"{(process_end - frame_entered_ns) / 1e6: .3f}"
+
+    row = [
+        frame_entered_ns,
+        _ns("pre_process_start_ns") or "",
+        _ns("pre_process_end_ns") or "",
+        _ns("process_start_ns") or "",
+        _ns("get_features_end_ns") or "",
+        _ns("lk_end_ns") or "",
+        _ns("filter_end_ns") or "",
+        process_end or "",
+        pre_process_ms,
+        get_features_ms,
+        lk_ms,
+        filter_ms,
+        post_lk_update_ms,
+        outlier_filter_ms,
+        total_kernel_ms,
+        timings.get("tracked_features_before_get_count", ""),
+        timings.get("tracked_features_after_get_count", ""),
+        timings.get("get_features_detected_new", ""),
+        timings.get("corners0_count", ""),
+        timings.get("lk_valid_count", ""),
+        timings.get("tracked_after_lk_count", ""),
+        timings.get("topup_requested", ""),
+        timings.get("topup_need_count", ""),
+        timings.get("topup_add_max", ""),
+        timings.get("topup_added_count", ""),
+        timings.get("tracked_after_update_count", ""),
+        timings.get("flow_vectors_count", ""),
+        timings.get("fallback_used", ""),
+        timings.get("tracking_reset", ""),
+        timings.get("exit_reason", ""),
+    ]
+
+    need_header = (
+        need_header or not os.path.exists(path) or os.path.getsize(path) == 0
+    )
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if need_header:
+            w.writerow(
+                [
+                    "frame_entered_ns",
+                    "pre_process_start_ns",
+                    "pre_process_end_ns",
+                    "process_start_ns",
+                    "get_features_end_ns",
+                    "lk_end_ns",
+                    "filter_end_ns",
+                    "process_end_ns",
+                    "pre_process_ms",
+                    "get_features_ms",
+                    "lk_ms",
+                    "filter_ms",
+                    "post_lk_update_ms",
+                    "outlier_filter_ms",
+                    "total_kernel_ms",
+                    "tracked_features_before_get_count",
+                    "tracked_features_after_get_count",
+                    "get_features_detected_new",
+                    "corners0_count",
+                    "lk_valid_count",
+                    "tracked_after_lk_count",
+                    "topup_requested",
+                    "topup_need_count",
+                    "topup_add_max",
+                    "topup_added_count",
+                    "tracked_after_update_count",
+                    "flow_vectors_count",
+                    "fallback_used",
+                    "tracking_reset",
+                    "exit_reason",
+                ]
+            )
+        w.writerow(row)

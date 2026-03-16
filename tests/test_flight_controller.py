@@ -1,5 +1,6 @@
 """Unit tests for flight controller command and control logic."""
 
+import csv
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,10 @@ def build_controller_stub() -> MavLinkFlightController:
     controller._last_optical_flow_quality = None
     controller._last_optical_flow_time_usec = None
     controller._last_optical_flow_sent_monotonic_s = None
+    controller._last_frame_to_fc_latency_ms = None
+    controller._config = SimpleNamespace(
+        fc=SimpleNamespace(frame_latency_csv_path=None)
+    )
     controller._conn = Mock()
     controller._conn.mav = Mock()
     return controller
@@ -237,6 +242,69 @@ class TestHeartbeatAndReconnect:
 
 
 class TestMailboxAndProcessing:
+    def test_write_frame_latency_csv_returns_when_path_is_not_configured(self):
+        controller = build_controller_stub()
+        controller._config.fc.frame_latency_csv_path = None
+
+        controller._write_frame_latency_csv(
+            frame_received_ns=100,
+            processing_finished_ns=120,
+            fc_received_ns=130,
+            fc_sent_ns=150,
+        )
+
+        controller.logger.debug.assert_not_called()
+
+    def test_write_frame_latency_csv_writes_header_and_row(self, tmp_path):
+        controller = build_controller_stub()
+        csv_path = tmp_path / "frame_latency.csv"
+        controller._config.fc.frame_latency_csv_path = str(csv_path)
+
+        controller._write_frame_latency_csv(
+            frame_received_ns=1_000_000_000,
+            processing_finished_ns=1_015_000_000,
+            fc_received_ns=1_025_000_000,
+            fc_sent_ns=1_030_000_000,
+        )
+
+        with csv_path.open("r", encoding="utf-8", newline="") as file:
+            rows = list(csv.reader(file))
+
+        assert rows[0] == [
+            "frame_received_ns",
+            "processing_finished_ns",
+            "fc_received_ns",
+            "fc_sent_ns",
+            "processing_ms",
+            "transfer_ms",
+            "fc_ms",
+            "total_ms",
+        ]
+        assert rows[1][0:4] == [
+            "1000000000",
+            "1015000000",
+            "1025000000",
+            "1030000000",
+        ]
+        assert rows[1][4:] == ["15.0", "10.0", "5.0", "30.0"]
+
+    def test_write_frame_latency_csv_logs_debug_on_io_error(self):
+        controller = build_controller_stub()
+        controller._config.fc.frame_latency_csv_path = "/tmp/frame_latency.csv"
+
+        with patch(
+            "GDCOpticalSensors.platforms.mav.flight_controller.open",
+            side_effect=OSError("disk full"),
+        ):
+            controller._write_frame_latency_csv(
+                frame_received_ns=100,
+                processing_finished_ns=120,
+                fc_received_ns=130,
+                fc_sent_ns=150,
+            )
+
+        controller.logger.debug.assert_called_once()
+
     def test_mailbox_callback_ignores_empty_and_unknown_message_type(self):
         controller = build_controller_stub()
         controller._handle_rangefinder = Mock()
@@ -280,7 +348,7 @@ class TestMailboxAndProcessing:
     def test_process_optical_flow_message_updates_last_values(self):
         controller = build_controller_stub()
         data = OpticalFlowData(
-            time_usec=0,
+            time_usec=500,
             sensor_id=0,
             flow_x=1.23,
             flow_y=-0.4,
@@ -288,19 +356,43 @@ class TestMailboxAndProcessing:
             flow_comp_m_y=0,
             ground_distance=0,
             quality=77,
+            processing_finished_time_ns=900,
         )
         msg = Mock()
         msg.get_data.return_value = data
-        msg.get_timestamp.return_value = 42.0
+        msg.get_timestamp.return_value = 500
         controller._conn.mav.optical_flow_encode.return_value = "encoded"
+        controller._write_frame_latency_csv = Mock()
 
-        controller._process_optical_flow_message(msg)
+        fc_time_ns_path = (
+            "GDCOpticalSensors.platforms.mav.flight_controller." "time.time_ns"
+        )
+        fc_monotonic_path = (
+            "GDCOpticalSensors.platforms.mav.flight_controller."
+            "time.monotonic"
+        )
+        with (
+            patch(
+                fc_time_ns_path,
+                side_effect=[1000, 1500],
+            ),
+            patch(
+                fc_monotonic_path,
+                return_value=123.0,
+            ),
+        ):
+            controller._process_optical_flow_message(msg)
 
         controller._conn.mav.send.assert_called_once_with("encoded")
         assert controller._last_optical_flow_x == 123
         assert controller._last_optical_flow_y == -40
         assert controller._last_optical_flow_quality == 77
-        assert controller._last_optical_flow_time_usec == 42000
+        assert controller._last_optical_flow_time_usec == 0
+        assert controller._last_frame_to_fc_latency_ms == 0.001
+        assert controller._last_optical_flow_sent_monotonic_s == 123.0
+        controller._write_frame_latency_csv.assert_called_once_with(
+            500, 900, 1000, 1500
+        )
 
     def test_calculate_min_max_distances_clamps_uint16(self):
         controller = build_controller_stub()

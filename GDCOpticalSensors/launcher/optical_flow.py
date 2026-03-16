@@ -14,6 +14,7 @@ from GDCOpticalSensors.core.base.mail import MailBox, MailServiceThread
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.core.base.process import Process
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.kernel.latency_csv import write_kernel_latency_row
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
 from GDCOpticalSensors.kernel.quality import compute_illum_quality
 from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
@@ -118,8 +119,9 @@ def optical_flow_loop(
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
-            # timestamp_ns: используем для синхронизации/видеострима/логов (ns)
-            of_received_timestamp_ns = time.perf_counter_ns()
+            # timestamp_ns: системное время (ns) для синхронизации, логов и
+            # задержки кадр→полётник между процессами
+            of_received_timestamp_ns = time.time_ns()
             current_frame_time_s = of_received_timestamp_ns / 1e9
             if last_frame_received_time_s is not None:
                 frame_gap_s = max(
@@ -157,6 +159,7 @@ def optical_flow_loop(
                 roll_vector = 0.0
                 pitch_vector = 0.0
 
+                processing_finished_time_ns = time.time_ns()
                 data = OpticalFlowData(
                     time_usec=0,
                     sensor_id=0,
@@ -166,6 +169,7 @@ def optical_flow_loop(
                     flow_comp_m_y=0,
                     ground_distance=0,
                     quality=static_quality,
+                    processing_finished_time_ns=processing_finished_time_ns,
                 )
                 msg = Message(
                     "optical_flow_camera",
@@ -214,6 +218,18 @@ def optical_flow_loop(
             flow_points, flow_vectors_x, flow_vectors_y, _dt = of.process(
                 gray, capture_time_s
             )
+
+            # Запись CSV по этапам ядра (отдельный файл)
+            kernel_csv_path = getattr(config, "kernel_latency_csv_path", None)
+            if kernel_csv_path:
+                timings = of.get_last_kernel_timings()
+                if timings:
+                    write_kernel_latency_row(
+                        kernel_csv_path,
+                        of_received_timestamp_ns,
+                        timings,
+                        need_header=False,
+                    )
 
             # Contract: NEVER skip publishing due to empty points.
             # Empty arrays are valid (fallback/degenerate texture); we still
@@ -274,6 +290,7 @@ def optical_flow_loop(
             pitch_vector = of.get_pitch_vector() * rate_hz / (height / 2)
 
             # data for FC
+            processing_finished_time_ns = time.time_ns()
             data = OpticalFlowData(
                 time_usec=0,
                 sensor_id=0,
@@ -283,6 +300,7 @@ def optical_flow_loop(
                 flow_comp_m_y=0,
                 ground_distance=0,
                 quality=quality,
+                processing_finished_time_ns=processing_finished_time_ns,
             )
             msg = Message(
                 "optical_flow_camera",
