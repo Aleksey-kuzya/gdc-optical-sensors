@@ -73,6 +73,7 @@ def optical_flow_loop(
     start_time = time.perf_counter()
     loop_started_time_s = start_time
     suspended = True
+    eco_mode = config.eco_mode  # Load eco_mode from config
     last_frame_received_time_s: float | None = None
     last_frame_gap_ms: float = 0.0
     max_frame_gap_ms: float = 0.0
@@ -149,8 +150,10 @@ def optical_flow_loop(
                             logger.info("Optical flow resumed")
                             suspended = False
 
-            # if process is suspended, send zeros to FC to keep it "happy"
-            if suspended:
+            # if process is suspended (and eco mode is on), send zeros to FC
+            # to keep it "happy" when eco mode is off, algorithm continues
+            # working even when suspended
+            if suspended and eco_mode:
                 roll_vector = 0.0
                 pitch_vector = 0.0
 

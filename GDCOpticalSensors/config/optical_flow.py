@@ -288,6 +288,14 @@ class OpticalFlowKernelConfig(BaseModel):
 
     video_output_enable: bool = False
     debugger_enable: bool = False
+    eco_mode: bool = Field(
+        default=True,
+        description=(
+            "Eco mode enabled by default: suspend command stops algorithm "
+            "(sends zeros). When eco_mode=False: algorithm continues working "
+            "even when suspended."
+        ),
+    )
 
     video_input: VideoInputConfig = Field(default_factory=VideoInputConfig)
     video_output: VideoStreamConfig = Field(default_factory=VideoStreamConfig)
