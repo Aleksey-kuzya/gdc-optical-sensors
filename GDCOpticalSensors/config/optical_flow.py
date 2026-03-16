@@ -142,6 +142,187 @@ class IlluminationQualityConfig(BaseModel):
     )
 
 
+class CompositeQualityWeightsConfig(BaseModel):
+    """Веса компонентов составного quality (геометрическое среднее)."""
+
+    illum: float = Field(
+        default=0.8,
+        ge=0.0,
+        description=(
+            "Вес компонента q_illum (освещённость/клиппинг). "
+            "Больше вес -> сильнее влияние качества освещения на q_total."
+        ),
+    )
+    track: float = Field(
+        default=1.2,
+        ge=0.0,
+        description=(
+            "Вес компонента q_track = tracked_features / target_features. "
+            "Больше вес -> сильнее штраф за малое число валидно трекаемых "
+            "фичей (от максимально возможного)."
+        ),
+    )
+    inlier: float = Field(
+        default=1.6,
+        ge=0.0,
+        description=(
+            "Вес компонента q_inlier = inlier_count / flow_vectors_count "
+            "Больше вес -> сильнее штраф за большое количество фичей не"
+            "прошедших MAD фильтрацию (по отклонению от медианных значений"
+            "векторов по x и y)."
+        ),
+    )
+    consistency: float = Field(
+        default=1.6,
+        ge=0.0,
+        description=(
+            "Вес компонента q_consistency (согласованность векторов потока). "
+            "Больше вес -> сильнее штраф при большом разбросе векторов фичей "
+            "по амплитуде/направлению среди прошедших MAD фильтрацию."
+        ),
+    )
+    coverage: float = Field(
+        default=1.0,
+        ge=0.0,
+        description=(
+            "Вес компонента "
+            "q_coverage = occupied_grid_cells / total_grid_cells. "
+            "Больше вес -> сильнее влияние пространственного покрытия кадра "
+            "фичами при трекинге."
+        ),
+    )
+    temporal: float = Field(
+        default=1.8,
+        ge=0.0,
+        description=(
+            "Вес компонента q_temporal (штраф за рывок |Δflow|/dt). "
+            "Больше вес -> выше штраф за сильные рывки общего потока."
+        ),
+    )
+
+
+class CompositeQualityComponentsConfig(BaseModel):
+    """Включение/отключение расчета отдельных компонентов quality."""
+
+    illum: bool = Field(
+        default=True,
+        description=(
+            "Считать q_illum (освещённость). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+    track: bool = Field(
+        default=True,
+        description=(
+            "Считать q_track (tracked/target). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+    inlier: bool = Field(
+        default=True,
+        description=(
+            "Считать q_inlier (доля inlier после reverse-check/MAD). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+    consistency: bool = Field(
+        default=True,
+        description=(
+            "Считать q_consistency (согласованность inlier-векторов). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+    coverage: bool = Field(
+        default=True,
+        description=(
+            "Считать q_coverage (пространственное покрытие фичами). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+    temporal: bool = Field(
+        default=True,
+        description=(
+            "Считать q_temporal (штраф за |Δflow|/dt). "
+            "False: компонент исключается из q_total."
+        ),
+    )
+
+
+class CompositeQualityCoverageConfig(BaseModel):
+    """Параметры q_coverage по сетке занятых клеток."""
+
+    grid_rows: int = Field(default=6, ge=1, le=32)
+    grid_cols: int = Field(default=8, ge=1, le=32)
+
+
+class CompositeQualityTemporalConfig(BaseModel):
+    """Параметры q_temporal на основе штрафа за рывок."""
+
+    jerk_ref: float = Field(
+        default=10.0,
+        ge=0.1,
+        description=(
+            "Опорное значение |Δflow|/dt. Выше — q_temporal стремится к 0."
+        ),
+    )
+
+
+class CompositeQualityGatesConfig(BaseModel):
+    """Hard-gates для безопасного занижения quality.
+
+    Важно: если любая метрика ниже своего минимума, итоговый q_total
+    принудительно становится 0 (жёсткое отсечение).
+    """
+
+    min_track_ratio: float = Field(
+        default=0.08,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Минимум для q_track = tracked_features / target_features. "
+            "Если q_track < порога, quality=0."
+        ),
+    )
+    min_inlier_ratio: float = Field(
+        default=0.10,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Минимум для q_inlier = inlier_count / flow_vectors_count "
+            "(после reverse-check/MAD). Если q_inlier < порога, quality=0."
+        ),
+    )
+    min_coverage_ratio: float = Field(
+        default=0.05,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Минимум для q_coverage = occupied_grid_cells / total_grid_cells. "
+            "Если покрытие кадра ниже порога, quality=0."
+        ),
+    )
+    min_consistency: float = Field(
+        default=0.08,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Минимум для q_consistency (0..1): оценка согласованности "
+            "векторов потока, где 1=стабильно, 0=сильный разброс. "
+            "Если q_consistency < порога, quality=0."
+        ),
+    )
+    # При значении <= 0 gate отключается.
+    min_features_count: int = Field(
+        default=12,
+        ge=0,
+        description=(
+            "Минимальное абсолютное число трекаемых фичей (tracked_count). "
+            "Если tracked_count < порога, quality=0. "
+            "Установить 0 для отключения этого gate."
+        ),
+    )
+
+
 class QualityConfig(BaseModel):
     """Настройки качества (поле quality), публикуемого в FC."""
 
@@ -173,6 +354,28 @@ class QualityConfig(BaseModel):
 
     illumination: IlluminationQualityConfig = Field(
         default_factory=IlluminationQualityConfig
+    )
+    composite_enabled: bool = Field(
+        default=True,
+        description=(
+            "Использовать составной quality_total "
+            "(illum + track/inlier/consistency/coverage/temporal)."
+        ),
+    )
+    composite_weights: CompositeQualityWeightsConfig = Field(
+        default_factory=CompositeQualityWeightsConfig
+    )
+    composite_components: CompositeQualityComponentsConfig = Field(
+        default_factory=CompositeQualityComponentsConfig
+    )
+    composite_coverage: CompositeQualityCoverageConfig = Field(
+        default_factory=CompositeQualityCoverageConfig
+    )
+    composite_temporal: CompositeQualityTemporalConfig = Field(
+        default_factory=CompositeQualityTemporalConfig
+    )
+    composite_gates: CompositeQualityGatesConfig = Field(
+        default_factory=CompositeQualityGatesConfig
     )
 
 

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from enum import auto, Enum
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -633,6 +633,8 @@ class OpticalFlow:
         # Метки времени по этапам ядра для CSV (time.time_ns()), заполняются
         # при каждом вызове
         self._last_kernel_timings: Optional[dict] = None
+        # Метрики трекинга/инлаеров за последний кадр (для составного quality)
+        self._last_tracking_quality: Optional[Dict[str, Any]] = None
 
     def pre_process(self, curr_image_grey: np.ndarray) -> np.ndarray:
         """Apply Gaussian blur preprocessing."""
@@ -678,6 +680,17 @@ class OpticalFlow:
             self.feature_tracker.tracking_state.value
         )
         self._last_kernel_timings["exit_reason"] = "unknown"
+        # Метрики трекинга/инлаеров за последний кадр (для составного quality)
+        self._last_tracking_quality = {
+            "features_candidate_count": 0,
+            "features_tracked_count": 0,
+            "flow_vectors_count": 0,
+            "inlier_count": 0,
+            "inlier_ratio": 0.0,
+            "consistency_score": 0.0,
+            "flow_spread_std": 0.0,
+            "flow_mean_abs": 0.0,
+        }
 
     def _update_prev_frame(self, ctx: ProcessFrameContext) -> float:
         dt = ctx.capture_time - self.prev_image_time
@@ -700,6 +713,10 @@ class OpticalFlow:
             len(corners0) if corners0 is not None else 0
         )
         self._last_kernel_timings["get_features_end_ns"] = time.time_ns()
+        candidate_count = int(len(corners0)) if corners0 is not None else 0
+        self._last_tracking_quality["features_candidate_count"] = (
+            candidate_count
+        )
 
     def _lk_params(self) -> dict:
         lk_config = self.config.lk
@@ -950,9 +967,10 @@ class OpticalFlow:
 
         # Filter outliers and compute weighted average
         self._last_kernel_timings["filter_start_ns"] = time.time_ns()
-        flow_x, flow_y = self._filter_outliers_and_average(
+        flow_x, flow_y, filter_stats = self._filter_outliers_and_average(
             ctx.flow_vectors, ctx.good_errors
         )
+        self._last_tracking_quality.update(filter_stats)
         self._last_kernel_timings["filter_end_ns"] = time.time_ns()
 
         # Apply amplification
@@ -998,7 +1016,7 @@ class OpticalFlow:
 
     def _filter_outliers_and_average(
         self, flow_vectors: np.ndarray, good_errors: np.ndarray
-    ) -> Tuple[float, float]:
+    ) -> Tuple[float, float, Dict[str, Any]]:
         """Filter outliers using MAD and compute weighted average."""
         weights = 1.0 / (good_errors.ravel() + 1e-6)
 
@@ -1026,14 +1044,43 @@ class OpticalFlow:
             filtered_flow_x = flow_x_vals[valid_points]
             filtered_flow_y = flow_y_vals[valid_points]
             filtered_weights = weights[valid_points]
+            inlier_count = int(np.sum(valid_points))
 
             flow_x = np.average(filtered_flow_x, weights=filtered_weights)
             flow_y = np.average(filtered_flow_y, weights=filtered_weights)
+            flow_spread_std = float(
+                np.sqrt(np.var(filtered_flow_x) + np.var(filtered_flow_y))
+            )
+            flow_mean_abs = float(np.sqrt(flow_x * flow_x + flow_y * flow_y))
         else:
             flow_x = median_x
             flow_y = median_y
+            inlier_count = 0
+            flow_spread_std = 0.0
+            flow_mean_abs = float(np.sqrt(flow_x * flow_x + flow_y * flow_y))
 
-        return flow_x, flow_y
+        total_count = int(len(flow_vectors))
+        inlier_ratio = (
+            float(inlier_count) / float(total_count)
+            if total_count > 0
+            else 0.0
+        )
+        # Чем меньше разброс относительно амплитуды среднего вектора,
+        # тем выше консистентность.
+        consistency_score = 1.0 - (flow_spread_std / (flow_mean_abs + 1e-3))
+        consistency_score = float(np.clip(consistency_score, 0.0, 1.0))
+
+        return (
+            flow_x,
+            flow_y,
+            {
+                "inlier_count": int(inlier_count),
+                "inlier_ratio": inlier_ratio,
+                "consistency_score": consistency_score,
+                "flow_spread_std": flow_spread_std,
+                "flow_mean_abs": flow_mean_abs,
+            },
+        )
 
     def _compute_flow_divergence(
         self,
@@ -1239,6 +1286,10 @@ class OpticalFlow:
         pre_process_end_ns, process_start_ns, get_features_end_ns, lk_end_ns,
         filter_end_ns, process_end_ns. None если замеры не собирались."""
         return self._last_kernel_timings
+
+    def get_last_tracking_quality(self) -> Optional[Dict[str, Any]]:
+        """Возвращает метрики трекинга/инлаеров за последний кадр."""
+        return self._last_tracking_quality
 
     def get_flow_points(self) -> List[dict]:
         pass

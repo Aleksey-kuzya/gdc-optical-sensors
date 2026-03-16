@@ -28,6 +28,7 @@ optical_flow_module = importlib.import_module(
 )
 OpticalFlow = optical_flow_module.OpticalFlow
 FlowHistory = optical_flow_module.FlowHistory
+ProcessFrameContext = optical_flow_module.ProcessFrameContext
 
 
 class TestOpticalFlowHelpers:
@@ -198,12 +199,14 @@ class TestOpticalFlowHelpers:
         )
         good_errors = np.array([[0.1], [0.2], [0.1], [5.0]], dtype=np.float32)
 
-        flow_x, flow_y = of._filter_outliers_and_average(
+        flow_x, flow_y, filter_stats = of._filter_outliers_and_average(
             flow_vectors, good_errors
         )
 
         assert abs(flow_x - 1.0) < 0.25
         assert abs(flow_y - 1.0) < 0.25
+        assert filter_stats["inlier_count"] >= 1
+        assert 0.0 <= filter_stats["inlier_ratio"] <= 1.0
 
     def test_filter_outliers_and_average_falls_back_to_median(self):
         of = OpticalFlow()
@@ -211,12 +214,13 @@ class TestOpticalFlowHelpers:
         flow_vectors = np.array([[1.0, 3.0], [2.0, 4.0]], dtype=np.float32)
         good_errors = np.array([[1.0], [1.0]], dtype=np.float32)
 
-        flow_x, flow_y = of._filter_outliers_and_average(
+        flow_x, flow_y, filter_stats = of._filter_outliers_and_average(
             flow_vectors, good_errors
         )
 
         assert flow_x == np.median(flow_vectors[:, 0])
         assert flow_y == np.median(flow_vectors[:, 1])
+        assert filter_stats["inlier_count"] == 0
 
     def test_process_success_path_updates_state_and_history(self):
         of = OpticalFlow()
@@ -237,7 +241,19 @@ class TestOpticalFlowHelpers:
 
         of._get_or_detect_features = _set_corners0
         of._run_lk = _set_lk_results
-        of._filter_outliers_and_average = Mock(return_value=(0.5, -0.25))
+        of._filter_outliers_and_average = Mock(
+            return_value=(
+                0.5,
+                -0.25,
+                {
+                    "inlier_count": 2,
+                    "inlier_ratio": 1.0,
+                    "consistency_score": 1.0,
+                    "flow_spread_std": 0.0,
+                    "flow_mean_abs": 0.56,
+                },
+            )
+        )
         of.feature_tracker.update_after_lk = Mock(
             return_value={
                 "tracked_after_lk_count": 2,
@@ -398,3 +414,73 @@ class TestOpticalFlowHelpers:
         assert div > 0.0
         of.divergence = div
         assert of.get_divergence() == div
+
+    def test_run_lk_uses_retry_when_it_improves_valid_count(self):
+        of = OpticalFlow()
+        of.prev_image = np.zeros((20, 20), dtype=np.uint8)
+        of._init_process_timings()
+        of.config.rev_flow_enabled = False
+        of.config.lk.retry_enabled = True
+        of.config.lk.retry_min_valid_points = 2
+
+        ctx = ProcessFrameContext(
+            curr_image_grey=np.zeros((20, 20), dtype=np.uint8),
+            capture_time=1.0,
+            corners0=np.array(
+                [[[1.0, 1.0]], [[2.0, 2.0]], [[3.0, 3.0]]],
+                dtype=np.float32,
+            ),
+        )
+
+        with patch(
+            "GDCOpticalSensors.kernel.optical_flow.cv2.calcOpticalFlowPyrLK",
+            side_effect=[
+                (
+                    np.array(
+                        [[[1.1, 1.0]], [[2.1, 2.0]], [[3.1, 3.0]]],
+                        dtype=np.float32,
+                    ),
+                    np.array([[1], [0], [0]], dtype=np.uint8),
+                    np.array([[0.1], [0.1], [0.1]], dtype=np.float32),
+                ),
+                (
+                    np.array(
+                        [[[1.2, 1.0]], [[2.2, 2.0]], [[3.2, 3.0]]],
+                        dtype=np.float32,
+                    ),
+                    np.array([[1], [1], [0]], dtype=np.uint8),
+                    np.array([[0.1], [0.1], [0.1]], dtype=np.float32),
+                ),
+            ],
+        ):
+            of._run_lk(ctx, of._lk_params())
+
+        assert int(np.sum(ctx.st)) == 2
+        assert of._last_kernel_timings["lk_retry_used"] == 1
+        assert of._last_kernel_timings["lk_valid_count"] == 2
+
+    def test_handle_failure_without_fallback_uses_debug_reset_branch(self):
+        of = OpticalFlow()
+        of._init_process_timings()
+        of.feature_tracker.should_use_fallback = Mock(return_value=False)
+
+        ctx = ProcessFrameContext(
+            curr_image_grey=np.zeros((10, 10), dtype=np.uint8),
+            capture_time=1.0,
+            dt=0.2,
+        )
+        points, vx, vy, dt = of._handle_failure_with_optional_fallback(
+            ctx,
+            fallback_exit_reason="unused",
+            fallback_log_prefix="unused",
+            reset_exit_reason="reset_debug",
+            reset_log_message="debug reset path",
+            reset_log_level="debug",
+        )
+
+        assert points.size == 0
+        assert vx.size == 0
+        assert vy.size == 0
+        assert dt == 0.2
+        assert of._last_kernel_timings["tracking_reset"] == 1
+        assert of._last_kernel_timings["exit_reason"] == "reset_debug"

@@ -17,7 +17,13 @@ from GDCOpticalSensors.core.base.process import Process
 from GDCOpticalSensors.core.logger import get_logger
 from GDCOpticalSensors.kernel.latency_csv import write_kernel_latency_row
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
-from GDCOpticalSensors.kernel.quality import compute_illum_quality
+from GDCOpticalSensors.kernel.quality import (
+    apply_quality_hard_gates,
+    compute_coverage_ratio,
+    compute_illum_quality,
+    compute_temporal_quality,
+    weighted_geometric_mean,
+)
 from GDCOpticalSensors.platforms.lidar.lidar2000 import lidar2000_loop
 from GDCOpticalSensors.platforms.mav.flight_controller import (
     MavLinkFlightController,
@@ -152,6 +158,21 @@ def optical_flow_loop(
     illum_q_ema: float = float(qcfg.ema_initial)
     illum_ema_alpha: float = float(qcfg.ema_alpha)
     illum_cfg = qcfg.illumination
+    comp_cfg = qcfg.composite_components
+    prev_roll_vector: float | None = None
+    prev_pitch_vector: float | None = None
+    last_quality_breakdown = {
+        "quality": static_quality,
+        "q_total": float(static_quality) / 255.0,
+        "q_total_raw": float(static_quality) / 255.0,
+        "q_illum": float(static_quality) / 255.0,
+        "q_track": 0.0,
+        "q_inlier": 0.0,
+        "q_consistency": 0.0,
+        "q_coverage": 0.0,
+        "q_temporal": 1.0,
+        "mode": "init",
+    }
 
     def _log_periodic_status(
         now_s: float,
@@ -170,7 +191,10 @@ def optical_flow_loop(
                 "Div: {3:+.4f}; "
                 "Frame gap last/max: {4:5.1f}/{5:5.1f} ms; "
                 "Uptime: {6:6.1f} s; "
-                "Suspended: {7}".format(
+                "Suspended: {7}; "
+                "Q={8:3d} qT={9:0.3f} qI={10:0.3f} "
+                "qTr={11:0.3f} qIn={12:0.3f} qCs={13:0.3f} "
+                "qCv={14:0.3f} qTp={15:0.3f} mode={16}".format(
                     it / (end_time - start_time),
                     roll_vector,
                     pitch_vector,
@@ -179,6 +203,15 @@ def optical_flow_loop(
                     max_frame_gap_ms,
                     now_s - loop_started_time_s,
                     is_suspended,
+                    int(last_quality_breakdown["quality"]),
+                    float(last_quality_breakdown["q_total"]),
+                    float(last_quality_breakdown["q_illum"]),
+                    float(last_quality_breakdown["q_track"]),
+                    float(last_quality_breakdown["q_inlier"]),
+                    float(last_quality_breakdown["q_consistency"]),
+                    float(last_quality_breakdown["q_coverage"]),
+                    float(last_quality_breakdown["q_temporal"]),
+                    str(last_quality_breakdown["mode"]),
                 ),
             )
             start_time = end_time
@@ -227,6 +260,20 @@ def optical_flow_loop(
             if suspended and eco_mode:
                 roll_vector = 0.0
                 pitch_vector = 0.0
+                last_quality_breakdown.update(
+                    {
+                        "quality": static_quality,
+                        "q_total": float(static_quality) / 255.0,
+                        "q_total_raw": float(static_quality) / 255.0,
+                        "q_illum": float(static_quality) / 255.0,
+                        "q_track": 0.0,
+                        "q_inlier": 0.0,
+                        "q_consistency": 0.0,
+                        "q_coverage": 0.0,
+                        "q_temporal": 1.0,
+                        "mode": "suspend",
+                    }
+                )
 
                 processing_finished_time_ns = time.time_ns()
                 data = OpticalFlowData(
@@ -331,7 +378,7 @@ def optical_flow_loop(
             else:
                 mode = "track" if features_count > 0 else "no_features"
 
-            if qcfg.enabled:
+            if qcfg.enabled and comp_cfg.illum:
                 # Вычисляем качество освещённости из NV12 Y-плоскости
                 illum_q_raw = compute_illum_quality(
                     frame,
@@ -350,9 +397,13 @@ def optical_flow_loop(
                 illum_q_ema = (
                     1.0 - illum_ema_alpha
                 ) * illum_q_ema + illum_ema_alpha * illum_q_raw
-                quality = int(round(illum_q_ema))
+                q_illum = float(np.clip(illum_q_ema / 255.0, 0.0, 1.0))
+            elif qcfg.enabled:
+                # Компонент illum отключён: нейтральный вклад в quality_total
+                q_illum = 1.0
             else:
                 quality = static_quality
+                q_illum = float(np.clip(static_quality / 255.0, 0.0, 1.0))
 
             # Масштабируем смещение в "скорость" через реальный dt, а не
             # конфиговый fps (fps оставляем как fallback на случай dt=0)
@@ -360,6 +411,157 @@ def optical_flow_loop(
 
             roll_vector = of.get_roll_vector() * rate_hz / (width / 2)
             pitch_vector = of.get_pitch_vector() * rate_hz / (height / 2)
+
+            # defaults for quality breakdown (for logging in metrics)
+            q_track = 0.0
+            inlier_ratio = 0.0
+            consistency_score = 0.0
+            coverage_ratio = 0.0
+            q_temporal = 1.0
+            q_total_raw = q_illum
+            q_total = q_illum
+
+            if qcfg.enabled and qcfg.composite_enabled:
+                track_stats = of.get_last_tracking_quality() or {}
+                tracked_count = int(
+                    track_stats.get("features_tracked_count", features_count)
+                )
+                inlier_ratio = (
+                    float(track_stats.get("inlier_ratio", 0.0))
+                    if comp_cfg.inlier
+                    else 1.0
+                )
+                consistency_score = (
+                    float(track_stats.get("consistency_score", 0.0))
+                    if comp_cfg.consistency
+                    else 1.0
+                )
+                coverage_ratio = (
+                    compute_coverage_ratio(
+                        flow_points,
+                        width=width,
+                        height=height,
+                        grid_rows=int(qcfg.composite_coverage.grid_rows),
+                        grid_cols=int(qcfg.composite_coverage.grid_cols),
+                    )
+                    if comp_cfg.coverage
+                    else 1.0
+                )
+                target_features = max(
+                    1,
+                    int(config.algorithm.feature_detection.max_corners),
+                    int(config.algorithm.tracking.topup_target_count),
+                )
+                q_track = (
+                    float(
+                        np.clip(
+                            tracked_count / float(target_features), 0.0, 1.0
+                        )
+                    )
+                    if comp_cfg.track
+                    else 1.0
+                )
+                q_temporal = (
+                    1.0
+                    if (not comp_cfg.temporal)
+                    or prev_roll_vector is None
+                    or prev_pitch_vector is None
+                    else compute_temporal_quality(
+                        curr_flow_x=roll_vector,
+                        curr_flow_y=pitch_vector,
+                        prev_flow_x=prev_roll_vector,
+                        prev_flow_y=prev_pitch_vector,
+                        dt_s=dt_s,
+                        jerk_ref=float(qcfg.composite_temporal.jerk_ref),
+                    )
+                )
+
+                q_components = {
+                    "illum": q_illum,
+                    "track": q_track,
+                    "inlier": inlier_ratio,
+                    "consistency": consistency_score,
+                    "coverage": coverage_ratio,
+                    "temporal": q_temporal,
+                }
+                q_weights = {
+                    "illum": (
+                        float(qcfg.composite_weights.illum)
+                        if comp_cfg.illum
+                        else 0.0
+                    ),
+                    "track": (
+                        float(qcfg.composite_weights.track)
+                        if comp_cfg.track
+                        else 0.0
+                    ),
+                    "inlier": (
+                        float(qcfg.composite_weights.inlier)
+                        if comp_cfg.inlier
+                        else 0.0
+                    ),
+                    "consistency": (
+                        float(qcfg.composite_weights.consistency)
+                        if comp_cfg.consistency
+                        else 0.0
+                    ),
+                    "coverage": (
+                        float(qcfg.composite_weights.coverage)
+                        if comp_cfg.coverage
+                        else 0.0
+                    ),
+                    "temporal": (
+                        float(qcfg.composite_weights.temporal)
+                        if comp_cfg.temporal
+                        else 0.0
+                    ),
+                }
+                q_total_raw = weighted_geometric_mean(q_components, q_weights)
+                gate_track = q_track if comp_cfg.track else 1.0
+                gate_inlier = inlier_ratio if comp_cfg.inlier else 1.0
+                gate_coverage = coverage_ratio if comp_cfg.coverage else 1.0
+                gate_consistency = (
+                    consistency_score if comp_cfg.consistency else 1.0
+                )
+                gate_features_count = (
+                    tracked_count
+                    if comp_cfg.track
+                    else max(
+                        tracked_count,
+                        int(qcfg.composite_gates.min_features_count),
+                    )
+                )
+                q_total = apply_quality_hard_gates(
+                    q_total_raw,
+                    track_ratio=gate_track,
+                    inlier_ratio=gate_inlier,
+                    coverage_ratio=gate_coverage,
+                    consistency=gate_consistency,
+                    features_count=gate_features_count,
+                    gates=qcfg.composite_gates,
+                )
+                quality = int(round(255.0 * q_total))
+            elif qcfg.enabled:
+                quality = int(round(255.0 * q_illum))
+                q_total_raw = q_illum
+                q_total = q_illum
+
+            prev_roll_vector = roll_vector
+            prev_pitch_vector = pitch_vector
+            last_quality_breakdown.update(
+                {
+                    "quality": int(quality),
+                    "q_total": float(q_total),
+                    "q_total_raw": float(q_total_raw),
+                    "q_illum": float(q_illum),
+                    "q_track": float(q_track),
+                    "q_inlier": float(inlier_ratio),
+                    "q_consistency": float(consistency_score),
+                    "q_coverage": float(coverage_ratio),
+                    "q_temporal": float(q_temporal),
+                    "mode": mode,
+                }
+            )
 
             # data for FC
             processing_finished_time_ns = time.time_ns()

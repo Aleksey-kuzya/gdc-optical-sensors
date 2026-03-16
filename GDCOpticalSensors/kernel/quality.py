@@ -8,6 +8,10 @@
 import numpy as np
 
 
+def clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
 def compute_illum_quality(
     frame_nv12: np.ndarray,
     height: int,
@@ -76,9 +80,6 @@ def compute_illum_quality(
     bright_frac = bright_count / total
 
     # Скоринг
-    def clamp01(x: float) -> float:
-        return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
-
     q_mid = clamp01(1.0 - abs(p50 - mid_target) / mid_tol)
     q_clip = clamp01(1.0 - dark_frac / dark_tol) * clamp01(
         1.0 - bright_frac / bright_tol
@@ -86,3 +87,110 @@ def compute_illum_quality(
     illum_quality = int(round(255 * q_mid * q_clip))
 
     return illum_quality
+
+
+def compute_coverage_ratio(
+    flow_points: np.ndarray,
+    width: int,
+    height: int,
+    grid_rows: int = 6,
+    grid_cols: int = 8,
+) -> float:
+    """
+    Оценивает пространственное покрытие фичей: доля занятых клеток grid.
+    """
+    if (
+        flow_points is None
+        or len(flow_points) == 0
+        or width <= 0
+        or height <= 0
+    ):
+        return 0.0
+
+    pts = np.asarray(flow_points).reshape(-1, 2)
+    if pts.size == 0:
+        return 0.0
+
+    cell_w = max(1.0, float(width) / float(grid_cols))
+    cell_h = max(1.0, float(height) / float(grid_rows))
+    occupied = set()
+
+    for x, y in pts:
+        if x < 0 or y < 0 or x >= width or y >= height:
+            continue
+        c = int(x // cell_w)
+        r = int(y // cell_h)
+        c = min(max(c, 0), grid_cols - 1)
+        r = min(max(r, 0), grid_rows - 1)
+        occupied.add((r, c))
+
+    total = grid_rows * grid_cols
+    return float(len(occupied)) / float(total) if total > 0 else 0.0
+
+
+def compute_temporal_quality(
+    curr_flow_x: float,
+    curr_flow_y: float,
+    prev_flow_x: float,
+    prev_flow_y: float,
+    dt_s: float,
+    jerk_ref: float,
+) -> float:
+    """
+    q_temporal = 1 / (1 + |Δflow|/dt / jerk_ref).
+    Чем выше рывок, тем ниже качество.
+    """
+    if dt_s <= 1e-6 or jerk_ref <= 1e-6:
+        return 1.0
+    dfx = curr_flow_x - prev_flow_x
+    dfy = curr_flow_y - prev_flow_y
+    jerk = float(np.sqrt(dfx * dfx + dfy * dfy) / dt_s)
+    return float(1.0 / (1.0 + jerk / jerk_ref))
+
+
+def weighted_geometric_mean(components: dict, weights: dict) -> float:
+    """
+    Взвешенное геометрическое среднее для компонентов 0..1.
+    Компоненты с нулевым весом игнорируются.
+    """
+    weighted_sum = 0.0
+    weight_total = 0.0
+    for key, value in components.items():
+        w = float(weights.get(key, 0.0))
+        if w <= 0.0:
+            continue
+        v = clamp01(float(value))
+        # epsilon, чтобы log не уходил в -inf
+        weighted_sum += w * np.log(max(v, 1e-6))
+        weight_total += w
+    if weight_total <= 0.0:
+        return 0.0
+    return float(np.exp(weighted_sum / weight_total))
+
+
+def apply_quality_hard_gates(
+    q: float,
+    *,
+    track_ratio: float,
+    inlier_ratio: float,
+    coverage_ratio: float,
+    consistency: float,
+    features_count: int,
+    gates,
+) -> float:
+    """
+    Применяет hard-gates: при провале любого порога quality опускается в 0.
+    """
+    if track_ratio < float(gates.min_track_ratio):
+        return 0.0
+    if inlier_ratio < float(gates.min_inlier_ratio):
+        return 0.0
+    if coverage_ratio < float(gates.min_coverage_ratio):
+        return 0.0
+    if consistency < float(gates.min_consistency):
+        return 0.0
+    if int(gates.min_features_count) > 0 and features_count < int(
+        gates.min_features_count
+    ):
+        return 0.0
+    return clamp01(q)
