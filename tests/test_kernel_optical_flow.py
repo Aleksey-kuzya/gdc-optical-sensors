@@ -1,10 +1,11 @@
 """Tests for optical flow kernel helper logic."""
 
+import asyncio
 import importlib
 import math
 import sys
 import types
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -188,3 +189,170 @@ class TestOpticalFlowHelpers:
         assert vy.size == 0
         assert math.isclose(dt, 0.2, rel_tol=0.0, abs_tol=1e-9)
         assert of.feature_tracker.tracked_features is None
+
+    def test_filter_outliers_and_average_uses_weighted_average(self):
+        of = OpticalFlow()
+        flow_vectors = np.array(
+            [[1.0, 1.0], [1.2, 0.9], [0.8, 1.1], [10.0, -10.0]],
+            dtype=np.float32,
+        )
+        good_errors = np.array([[0.1], [0.2], [0.1], [5.0]], dtype=np.float32)
+
+        flow_x, flow_y = of._filter_outliers_and_average(
+            flow_vectors, good_errors
+        )
+
+        assert abs(flow_x - 1.0) < 0.25
+        assert abs(flow_y - 1.0) < 0.25
+
+    def test_filter_outliers_and_average_falls_back_to_median(self):
+        of = OpticalFlow()
+        of.config.outlier_threshold = 0.0
+        flow_vectors = np.array([[1.0, 3.0], [2.0, 4.0]], dtype=np.float32)
+        good_errors = np.array([[1.0], [1.0]], dtype=np.float32)
+
+        flow_x, flow_y = of._filter_outliers_and_average(
+            flow_vectors, good_errors
+        )
+
+        assert flow_x == np.median(flow_vectors[:, 0])
+        assert flow_y == np.median(flow_vectors[:, 1])
+
+    def test_process_success_path_updates_state_and_history(self):
+        of = OpticalFlow()
+        of.prev_image = np.zeros((20, 20), dtype=np.uint8)
+        of.prev_image_time = 1.0
+
+        def _set_corners0(ctx):
+            ctx.corners0 = np.array(
+                [[[1.0, 1.0]], [[3.0, 4.0]]], dtype=np.float32
+            )
+
+        def _set_lk_results(ctx, _lk_params):
+            ctx.corners1 = np.array(
+                [[[2.0, 1.0]], [[4.0, 6.0]]], dtype=np.float32
+            )
+            ctx.st = np.array([[1], [1]], dtype=np.uint8)
+            ctx.err = np.array([[0.1], [0.2]], dtype=np.float32)
+
+        of._get_or_detect_features = _set_corners0
+        of._run_lk = _set_lk_results
+        of._filter_outliers_and_average = Mock(return_value=(0.5, -0.25))
+        of.feature_tracker.update_after_lk = Mock(
+            return_value={
+                "tracked_after_lk_count": 2,
+                "topup_requested": 0,
+                "topup_need_count": 0,
+                "topup_add_max": 0,
+                "topup_added_count": 0,
+                "topup_budget_limited": 0,
+                "tracked_after_update_count": 2,
+                "tracking_state": "stable",
+                "lk_retry_used": 0,
+            }
+        )
+
+        frame = np.zeros((20, 20), dtype=np.uint8)
+        points, vx, vy, dt = of.process(frame, capture_time=1.2)
+
+        assert points.shape == (2, 1, 2)
+        assert vx.shape == (2,)
+        assert vy.shape == (2,)
+        assert math.isclose(dt, 0.2, rel_tol=0.0, abs_tol=1e-9)
+        assert math.isclose(of.roll_vector, 0.5, rel_tol=0.0, abs_tol=1e-9)
+        assert math.isclose(of.pitch_vector, -0.25, rel_tol=0.0, abs_tol=1e-9)
+        assert len(of.flow_history) == 1
+        assert of._last_kernel_timings["exit_reason"] == "ok"
+
+    def test_process_with_no_valid_lk_points_uses_failure_handler(self):
+        of = OpticalFlow()
+        of.prev_image = np.zeros((20, 20), dtype=np.uint8)
+        of.prev_image_time = 1.0
+
+        def _set_corners0(ctx):
+            ctx.corners0 = np.array(
+                [[[1.0, 1.0]], [[3.0, 4.0]]], dtype=np.float32
+            )
+
+        def _set_lk_results(ctx, _lk_params):
+            ctx.corners1 = np.array(
+                [[[2.0, 1.0]], [[4.0, 6.0]]], dtype=np.float32
+            )
+            ctx.st = np.array([[0], [0]], dtype=np.uint8)
+            ctx.err = np.array([[0.1], [0.2]], dtype=np.float32)
+
+        expected = (np.array([]), np.array([]), np.array([]), 0.2)
+        of._get_or_detect_features = _set_corners0
+        of._run_lk = _set_lk_results
+        of._handle_failure_with_optional_fallback = Mock(return_value=expected)
+
+        result = of.process(
+            np.zeros((20, 20), dtype=np.uint8), capture_time=1.2
+        )
+
+        assert result == expected
+        of._handle_failure_with_optional_fallback.assert_called_once()
+
+    def test_process_invalid_point_shapes_returns_empty_result(self):
+        of = OpticalFlow()
+        of.prev_image = np.zeros((20, 20), dtype=np.uint8)
+        of.prev_image_time = 1.0
+
+        def _set_corners0(ctx):
+            ctx.corners0 = np.array(
+                [[[1.0, 1.0]], [[3.0, 4.0]]], dtype=np.float32
+            )
+
+        def _set_lk_results(ctx, _lk_params):
+            ctx.corners1 = np.array([[2.0, 1.0], [4.0, 6.0]], dtype=np.float32)
+            ctx.st = np.array([[1], [1]], dtype=np.uint8)
+            ctx.err = np.array([[0.1], [0.2]], dtype=np.float32)
+
+        of._get_or_detect_features = _set_corners0
+        of._run_lk = _set_lk_results
+        of.feature_tracker.update_after_lk = Mock(return_value={})
+
+        points, vx, vy, dt = of.process(
+            np.zeros((20, 20), dtype=np.uint8), capture_time=1.2
+        )
+
+        assert points.size == 0
+        assert vx.size == 0
+        assert vy.size == 0
+        assert math.isclose(dt, 0.2, rel_tol=0.0, abs_tol=1e-9)
+        assert of._last_kernel_timings["exit_reason"] == "invalid_point_shapes"
+
+    def test_process_empty_flow_vectors_returns_empty_result(self):
+        of = OpticalFlow()
+        of.prev_image = np.zeros((20, 20), dtype=np.uint8)
+        of.prev_image_time = 1.0
+
+        def _set_corners0(ctx):
+            ctx.corners0 = np.zeros((2, 0, 2), dtype=np.float32)
+
+        def _set_lk_results(ctx, _lk_params):
+            ctx.corners1 = np.zeros((2, 0, 2), dtype=np.float32)
+            ctx.st = np.array([[1], [1]], dtype=np.uint8)
+            ctx.err = np.array([[0.1], [0.2]], dtype=np.float32)
+
+        of._get_or_detect_features = _set_corners0
+        of._run_lk = _set_lk_results
+        of.feature_tracker.update_after_lk = Mock(return_value={})
+
+        points, vx, vy, dt = of.process(
+            np.zeros((20, 20), dtype=np.uint8), capture_time=1.2
+        )
+
+        assert points.size == 0
+        assert vx.size == 0
+        assert vy.size == 0
+        assert math.isclose(dt, 0.2, rel_tol=0.0, abs_tol=1e-9)
+        assert of._last_kernel_timings["exit_reason"] == "empty_flow_vectors"
+
+    def test_get_last_kernel_timings_and_placeholder_methods(self):
+        of = OpticalFlow()
+
+        assert of.get_last_kernel_timings() is None
+        assert of.get_flow_points() is None
+        assert of.get_stabilized_frame() is None
+        assert asyncio.run(of.wait_started()) is None

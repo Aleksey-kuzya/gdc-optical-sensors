@@ -550,8 +550,10 @@
       const lkValid = rows.map(r => num(r.lk_valid_count));
       const trackedAfterUpdate = rows.map(r => num(r.tracked_after_update_count));
       const topupAdded = rows.map(r => num(r.topup_added_count));
+      const topupBudgetLimited = rows.map(r => num(r.topup_budget_limited) * 10);
       const fallbackUsed = rows.map(r => num(r.fallback_used));
       const trackingReset = rows.map(r => num(r.tracking_reset));
+      const trackingState = rows.map(r => num(r.tracking_state) * 10);
 
       if (chartKernelDiag) chartKernelDiag.destroy();
       document.getElementById('noDataKernelDiag').style.display = 'none';
@@ -612,6 +614,23 @@
               borderColor: '#565f89',
               borderDash: [3, 3],
               borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0
+            },
+            {
+              label: 'topup_budget_limited (x10)',
+              data: topupBudgetLimited,
+              borderColor: '#73daca',
+              borderDash: [2, 2],
+              borderWidth: 1.5,
+              pointRadius: 0,
+              tension: 0
+            },
+            {
+              label: 'tracking_state (x10: 10=stable,20=degraded,30=recovering)',
+              data: trackingState,
+              borderColor: '#ff9e64',
+              borderWidth: 2,
               pointRadius: 0,
               tension: 0
             }

@@ -208,6 +208,29 @@ class LucasKanadeConfig(BaseModel):
     epsilon: float = Field(
         default=0.01, ge=0.0001, description="Convergence criterion"
     )
+    retry_enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable retry with reduced parameters "
+            "when too few points tracked. "
+            "Disabled by default as it often doubles latency without benefit."
+        ),
+    )
+    retry_min_valid_points: int = Field(
+        default=10,
+        ge=1,
+        description="Minimum valid points before considering retry",
+    )
+    retry_max_level: int = Field(
+        default=2,
+        ge=0,
+        description="Reduced pyramid level for retry (cheaper computation)",
+    )
+    retry_max_iterations: int = Field(
+        default=15,
+        ge=1,
+        description="Reduced max iterations for retry (cheaper computation)",
+    )
 
 
 class FeatureTrackingConfig(BaseModel):
@@ -233,6 +256,36 @@ class FeatureTrackingConfig(BaseModel):
     )
     topup_min_distance_px: int = Field(
         default=12, ge=1, description="Min distance around existing features"
+    )
+    topup_budget_ms: float = Field(
+        default=2.5,
+        ge=0.5,
+        description=(
+            "Time budget for top-up operations per frame (ms). "
+            "Limits how many features can be added based on recent timing."
+        ),
+    )
+    topup_adaptive_limit: bool = Field(
+        default=True,
+        description=(
+            "Enable adaptive limiting of top-up count based on time budget. "
+            "When enabled, reduces topup_max_add dynamically if previous "
+            "top-up exceeded budget."
+        ),
+    )
+    topup_tiled_detection: bool = Field(
+        default=False,
+        description=(
+            "Enable tile-based feature detection for top-up. "
+            "Spreads detection cost across multiple frames for linear latency."
+        ),
+    )
+    topup_tile_grid: Tuple[int, int] = Field(
+        default=(4, 4),
+        description=(
+            "Grid size (rows, cols) for tiled detection. "
+            "4x4 = 16 tiles, full coverage every 16 frames at 60 FPS."
+        ),
     )
 
 

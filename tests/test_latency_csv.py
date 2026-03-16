@@ -39,15 +39,18 @@ def test_write_kernel_latency_row_writes_header_and_data(tmp_path):
         "get_features_detected_new": 2,
         "corners0_count": 20,
         "lk_valid_count": 18,
+        "lk_retry_used": 1,
         "tracked_after_lk_count": 17,
         "topup_requested": 1,
         "topup_need_count": 3,
         "topup_add_max": 5,
         "topup_added_count": 2,
+        "topup_budget_limited": 0,
         "tracked_after_update_count": 19,
         "flow_vectors_count": 18,
         "fallback_used": 0,
         "tracking_reset": 0,
+        "tracking_state": "steady",
         "exit_reason": "ok",
     }
 
@@ -87,23 +90,27 @@ def test_write_kernel_latency_row_writes_header_and_data(tmp_path):
     assert rows[1][12].strip() == "1.000"
     assert rows[1][13].strip() == "2.500"
     assert rows[1][14].strip() == "16.000"
-    assert rows[1][15:31] == [
-        "10",
-        "11",
-        "2",
-        "20",
-        "18",
-        "17",
-        "1",
-        "3",
-        "5",
-        "2",
-        "19",
-        "18",
-        "0",
-        "0",
-        "ok",
-    ]
+    header = rows[0]
+    values = rows[1]
+    row_map = dict(zip(header, values))
+    assert row_map["tracked_features_before_get_count"] == "10"
+    assert row_map["tracked_features_after_get_count"] == "11"
+    assert row_map["get_features_detected_new"] == "2"
+    assert row_map["corners0_count"] == "20"
+    assert row_map["lk_valid_count"] == "18"
+    assert row_map["lk_retry_used"] == "1"
+    assert row_map["tracked_after_lk_count"] == "17"
+    assert row_map["topup_requested"] == "1"
+    assert row_map["topup_need_count"] == "3"
+    assert row_map["topup_add_max"] == "5"
+    assert row_map["topup_added_count"] == "2"
+    assert row_map["topup_budget_limited"] == "0"
+    assert row_map["tracked_after_update_count"] == "19"
+    assert row_map["flow_vectors_count"] == "18"
+    assert row_map["fallback_used"] == "0"
+    assert row_map["tracking_reset"] == "0"
+    assert row_map["tracking_state"] == "steady"
+    assert row_map["exit_reason"] == "ok"
 
 
 def test_write_kernel_latency_row_appends_without_duplicate_header(tmp_path):

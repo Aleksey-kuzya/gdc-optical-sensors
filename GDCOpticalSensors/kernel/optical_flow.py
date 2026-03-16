@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import auto, Enum
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -6,6 +7,14 @@ import cv2
 import numpy as np
 
 from GDCOpticalSensors.core.logger import get_logger
+
+
+class TrackingState(Enum):
+    """Tracking quality state for adaptive behavior."""
+
+    STABLE = auto()
+    DEGRADED = auto()
+    RECOVERING = auto()
 
 
 class FlowHistory:
@@ -104,6 +113,32 @@ class FeatureTracker:
         self.feature_recovery_counter = 0
         self.dt_features = None
 
+        # Budget-aware top-up state
+        self._last_topup_time_ms: float = 0.0
+        self._last_topup_count: int = 0
+        self._adaptive_topup_limit: int = feature_tracking_config.topup_max_add
+
+        # State-policy recovery with hysteresis
+        self._tracking_state: TrackingState = TrackingState.STABLE
+        self._stable_frames_count: int = 0
+        self._degraded_frames_count: int = 0
+        self._state_hysteresis_stable: int = 5
+        self._state_hysteresis_degraded: int = 3
+        self._min_features_for_stable: int = max(
+            20, feature_tracking_config.topup_min_count // 2
+        )
+
+        # Tile-based detection state
+        self._tiled_enabled: bool = getattr(
+            feature_tracking_config, "topup_tiled_detection", False
+        )
+        self._tile_grid: Tuple[int, int] = getattr(
+            feature_tracking_config, "topup_tile_grid", (4, 4)
+        )
+        self._current_tile: int = 0
+        self._total_tiles: int = self._tile_grid[0] * self._tile_grid[1]
+        self._image_shape: Optional[Tuple[int, int]] = None
+
         # Build adaptive feature parameter sets
         self.base_feature_params = dict(
             maxCorners=int(feature_detection_config.max_corners),
@@ -124,6 +159,69 @@ class FeatureTracker:
             blockSize=max(3, int(feature_detection_config.block_size) - 4),
         )
 
+    @property
+    def tracking_state(self) -> TrackingState:
+        """Current tracking quality state."""
+        return self._tracking_state
+
+    def _update_tracking_state(self, tracked_count: int, lk_valid_count: int):
+        """Update tracking state based on current frame metrics."""
+        is_healthy = (
+            tracked_count >= self._min_features_for_stable
+            and lk_valid_count >= self._min_features_for_stable // 2
+        )
+
+        if self._tracking_state == TrackingState.STABLE:
+            if is_healthy:
+                self._stable_frames_count += 1
+                self._degraded_frames_count = 0
+            else:
+                self._degraded_frames_count += 1
+                if (
+                    self._degraded_frames_count
+                    >= self._state_hysteresis_degraded
+                ):
+                    self._tracking_state = TrackingState.DEGRADED
+                    self._stable_frames_count = 0
+                    self.logger.debug(
+                        f"Tracking state: STABLE -> DEGRADED "
+                        f"(tracked={tracked_count}, lk_valid={lk_valid_count})"
+                    )
+
+        elif self._tracking_state == TrackingState.DEGRADED:
+            if is_healthy:
+                self._stable_frames_count += 1
+                if self._stable_frames_count >= self._state_hysteresis_stable:
+                    self._tracking_state = TrackingState.RECOVERING
+                    self._degraded_frames_count = 0
+                    self.logger.debug("Tracking state: DEGRADED -> RECOVERING")
+            else:
+                self._stable_frames_count = 0
+                self._degraded_frames_count += 1
+
+        elif self._tracking_state == TrackingState.RECOVERING:
+            if is_healthy:
+                self._stable_frames_count += 1
+                if self._stable_frames_count >= self._state_hysteresis_stable:
+                    self._tracking_state = TrackingState.STABLE
+                    self._degraded_frames_count = 0
+                    self.logger.debug("Tracking state: RECOVERING -> STABLE")
+            else:
+                self._tracking_state = TrackingState.DEGRADED
+                self._stable_frames_count = 0
+                self._degraded_frames_count = 1
+                self.logger.debug("Tracking state: RECOVERING -> DEGRADED")
+
+    def get_state_adjusted_topup_limit(self) -> int:
+        """Get top-up limit adjusted for current tracking state."""
+        base_limit = self._adaptive_topup_limit
+        if self._tracking_state == TrackingState.STABLE:
+            return base_limit
+        elif self._tracking_state == TrackingState.DEGRADED:
+            return max(5, base_limit // 3)
+        else:
+            return max(5, base_limit // 2)
+
     def get_adaptive_params(self) -> dict:
         """Return feature detection params based on consecutive failures."""
         if self.consecutive_failures == 0:
@@ -131,7 +229,6 @@ class FeatureTracker:
         elif self.consecutive_failures <= 2:
             return self.relaxed_feature_params
         else:
-            # Emergency mode: most aggressive parameters
             return dict(
                 maxCorners=500,
                 qualityLevel=0.001,
@@ -196,14 +293,43 @@ class FeatureTracker:
             self.feature_lifetime += 1
             return corners, False
 
+    def _compute_adaptive_topup_limit(self) -> int:
+        """Compute adaptive limit for top-up based on recent timing."""
+        cfg = self.feature_tracking_config
+        if not cfg.topup_adaptive_limit:
+            return cfg.topup_max_add
+
+        budget_ms = cfg.topup_budget_ms
+        max_add = cfg.topup_max_add
+
+        if self._last_topup_time_ms <= 0 or self._last_topup_count <= 0:
+            return max_add
+
+        ms_per_point = self._last_topup_time_ms / self._last_topup_count
+        if ms_per_point <= 0:
+            return max_add
+
+        estimated_limit = int(budget_ms / ms_per_point)
+        new_limit = max(5, min(max_add, estimated_limit))
+
+        if new_limit < self._adaptive_topup_limit:
+            self._adaptive_topup_limit = new_limit
+        else:
+            self._adaptive_topup_limit = min(
+                max_add, self._adaptive_topup_limit + 2
+            )
+
+        return self._adaptive_topup_limit
+
     def update_after_lk(
         self,
         good_new: np.ndarray,
         prev_image: np.ndarray,
         feature_params: dict,
+        lk_valid_count: int = 0,
     ) -> Dict[str, int]:
         """Update tracked features after successful LK tracking and perform
-        top-up."""
+        budget-aware top-up with state-policy."""
         stats: Dict[str, int] = {
             "tracked_after_lk_count": 0,
             "topup_requested": 0,
@@ -211,6 +337,8 @@ class FeatureTracker:
             "topup_add_max": 0,
             "topup_added_count": 0,
             "tracked_after_update_count": 0,
+            "topup_budget_limited": 0,
+            "tracking_state": self._tracking_state.value,
         }
         if len(good_new) > 0:
             self.tracked_features = good_new.reshape(-1, 1, 2)
@@ -220,6 +348,9 @@ class FeatureTracker:
             )
             self.consecutive_failures = 0
             self.feature_recovery_counter = 0
+
+            self._update_tracking_state(len(good_new), lk_valid_count)
+            stats["tracking_state"] = self._tracking_state.value
 
             # Feature top-up: add new features if count is below threshold
             if (
@@ -232,28 +363,42 @@ class FeatureTracker:
                     self.tracked_features
                 )
                 stats["topup_need_count"] = int(max(0, need))
+
+                adaptive_limit = self._compute_adaptive_topup_limit()
+                state_limit = self.get_state_adjusted_topup_limit()
                 add_max = int(
                     min(
+                        adaptive_limit,
+                        state_limit,
                         self.feature_tracking_config.topup_max_add,
                         max(0, need),
                     )
                 )
+                if add_max < self.feature_tracking_config.topup_max_add:
+                    stats["topup_budget_limited"] = 1
+
                 stats["topup_add_max"] = add_max
                 if add_max > 0:
+                    topup_start_ns = time.time_ns()
                     new_pts = self._topup_features(
                         prev_image,
                         self.tracked_features,
                         feature_params,
                         add_max,
                     )
+                    topup_elapsed_ms = (time.time_ns() - topup_start_ns) / 1e6
+
                     if new_pts is not None and len(new_pts) > 0:
                         stats["topup_added_count"] = int(len(new_pts))
                         self.tracked_features = np.vstack(
                             [self.tracked_features, new_pts]
                         )
+                        self._last_topup_time_ms = topup_elapsed_ms
+                        self._last_topup_count = len(new_pts)
                         self.logger.debug(
                             f"Top-up features: +{len(new_pts)}, "
-                            f"total={len(self.tracked_features)}"
+                            f"total={len(self.tracked_features)}, "
+                            f"time={topup_elapsed_ms: .2f}ms"
                         )
             stats["tracked_after_update_count"] = int(
                 len(self.tracked_features)
@@ -287,6 +432,63 @@ class FeatureTracker:
             else 0
         )
 
+    def _get_tile_roi(
+        self, tile_idx: int, h: int, w: int
+    ) -> Tuple[int, int, int, int]:
+        """Get ROI (x1, y1, x2, y2) for a tile index."""
+        rows, cols = self._tile_grid
+        tile_h = h // rows
+        tile_w = w // cols
+        row = tile_idx // cols
+        col = tile_idx % cols
+        y1 = row * tile_h
+        y2 = h if row == rows - 1 else (row + 1) * tile_h
+        x1 = col * tile_w
+        x2 = w if col == cols - 1 else (col + 1) * tile_w
+        return (x1, y1, x2, y2)
+
+    def _build_exclusion_mask(
+        self,
+        h: int,
+        w: int,
+        existing_points: Optional[np.ndarray],
+        min_distance: int,
+    ) -> np.ndarray:
+        """Build mask excluding areas around existing points."""
+        mask = np.full((h, w), 255, dtype=np.uint8)
+        if existing_points is None or len(existing_points) == 0:
+            return mask
+
+        pts = existing_points.reshape(-1, 2).astype(np.int32)
+        n_pts = len(pts)
+        r = max(2, min_distance)
+
+        if n_pts > 30:
+            cell_size = max(r, 8)
+            grid_h = (h + cell_size - 1) // cell_size
+            grid_w = (w + cell_size - 1) // cell_size
+            grid = np.zeros((grid_h, grid_w), dtype=np.uint8)
+
+            gx = np.clip(pts[:, 0] // cell_size, 0, grid_w - 1)
+            gy = np.clip(pts[:, 1] // cell_size, 0, grid_h - 1)
+            grid[gy, gx] = 1
+
+            for dy in range(-1, 2):
+                for dx in range(-1, 2):
+                    shifted_gy = np.clip(gy + dy, 0, grid_h - 1)
+                    shifted_gx = np.clip(gx + dx, 0, grid_w - 1)
+                    grid[shifted_gy, shifted_gx] = 1
+
+            grid_resized = cv2.resize(
+                grid, (w, h), interpolation=cv2.INTER_NEAREST
+            )
+            mask[grid_resized > 0] = 0
+        else:
+            for x, y in pts:
+                cv2.circle(mask, (int(x), int(y)), r, 0, -1)
+
+        return mask
+
     def _topup_features(
         self,
         image_grey: np.ndarray,
@@ -294,30 +496,83 @@ class FeatureTracker:
         feature_params: dict,
         add_max: int,
     ) -> Optional[np.ndarray]:
-        """Detect new points and avoid duplicates around existing ones."""
+        """Detect new points avoiding duplicates.
+
+        If tiled detection is enabled, only processes one tile per call
+        for predictable latency (~0.6-1ms instead of ~10ms).
+        """
         if add_max <= 0:
             return None
 
         h, w = image_grey.shape[:2]
-        mask = np.full((h, w), 255, dtype=np.uint8)
+        self._image_shape = (h, w)
 
-        if existing_points is not None and len(existing_points) > 0:
-            pts = existing_points.reshape(-1, 2)
-            r = int(
-                max(
-                    2,
-                    self.feature_tracking_config.topup_min_distance_px,
-                    int(feature_params.get("minDistance", 10)),
-                )
+        min_dist = int(
+            max(
+                2,
+                self.feature_tracking_config.topup_min_distance_px,
+                int(feature_params.get("minDistance", 10)),
             )
-            for x, y in pts:
-                cv2.circle(mask, (int(x), int(y)), r, 0, -1)
+        )
 
         params = dict(feature_params)
         params["maxCorners"] = int(
             min(int(params.get("maxCorners", add_max)), add_max)
         )
-        new_pts = cv2.goodFeaturesToTrack(image_grey, mask=mask, **params)
+
+        if self._tiled_enabled:
+            return self._topup_features_tiled(
+                image_grey, existing_points, params, min_dist
+            )
+        else:
+            mask = self._build_exclusion_mask(h, w, existing_points, min_dist)
+            return cv2.goodFeaturesToTrack(image_grey, mask=mask, **params)
+
+    def _topup_features_tiled(
+        self,
+        image_grey: np.ndarray,
+        existing_points: Optional[np.ndarray],
+        params: dict,
+        min_dist: int,
+    ) -> Optional[np.ndarray]:
+        """Tile-based feature detection - processes one tile per frame."""
+        h, w = image_grey.shape[:2]
+
+        x1, y1, x2, y2 = self._get_tile_roi(self._current_tile, h, w)
+        self._current_tile = (self._current_tile + 1) % self._total_tiles
+
+        tile_img = image_grey[y1:y2, x1:x2]
+        tile_h, tile_w = tile_img.shape[:2]
+
+        tile_mask = self._build_exclusion_mask(tile_h, tile_w, None, min_dist)
+
+        if existing_points is not None and len(existing_points) > 0:
+            pts = existing_points.reshape(-1, 2)
+            in_tile = (
+                (pts[:, 0] >= x1)
+                & (pts[:, 0] < x2)
+                & (pts[:, 1] >= y1)
+                & (pts[:, 1] < y2)
+            )
+            tile_pts = pts[in_tile] - np.array([x1, y1])
+            if len(tile_pts) > 0:
+                tile_mask = self._build_exclusion_mask(
+                    tile_h, tile_w, tile_pts.reshape(-1, 1, 2), min_dist
+                )
+
+        tile_params = dict(params)
+        tile_params["maxCorners"] = max(
+            1, params["maxCorners"] // self._total_tiles + 2
+        )
+
+        new_pts = cv2.goodFeaturesToTrack(
+            tile_img, mask=tile_mask, **tile_params
+        )
+
+        if new_pts is not None and len(new_pts) > 0:
+            new_pts[:, :, 0] += x1
+            new_pts[:, :, 1] += y1
+
         return new_pts
 
 
@@ -406,15 +661,20 @@ class OpticalFlow:
         self._last_kernel_timings["get_features_detected_new"] = 0
         self._last_kernel_timings["corners0_count"] = 0
         self._last_kernel_timings["lk_valid_count"] = 0
+        self._last_kernel_timings["lk_retry_used"] = 0
         self._last_kernel_timings["tracked_after_lk_count"] = 0
         self._last_kernel_timings["topup_requested"] = 0
         self._last_kernel_timings["topup_need_count"] = 0
         self._last_kernel_timings["topup_add_max"] = 0
         self._last_kernel_timings["topup_added_count"] = 0
+        self._last_kernel_timings["topup_budget_limited"] = 0
         self._last_kernel_timings["tracked_after_update_count"] = 0
         self._last_kernel_timings["flow_vectors_count"] = 0
         self._last_kernel_timings["fallback_used"] = 0
         self._last_kernel_timings["tracking_reset"] = 0
+        self._last_kernel_timings["tracking_state"] = (
+            self.feature_tracker.tracking_state.value
+        )
         self._last_kernel_timings["exit_reason"] = "unknown"
 
     def _update_prev_frame(self, ctx: ProcessFrameContext) -> float:
@@ -461,16 +721,38 @@ class OpticalFlow:
             **lk_params,
         )
 
-        # Retry if too few points were tracked
-        if np.sum(st) < 10:
-            corners1, st, err = cv2.calcOpticalFlowPyrLK(
+        lk_config = self.config.lk
+        valid_count = int(np.sum(st))
+        self._last_kernel_timings["lk_retry_used"] = 0
+
+        if (
+            lk_config.retry_enabled
+            and valid_count < lk_config.retry_min_valid_points
+        ):
+            retry_criteria = (
+                cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
+                lk_config.retry_max_iterations,
+                lk_config.epsilon,
+            )
+            retry_params = dict(
+                winSize=lk_config.win_size,
+                maxLevel=lk_config.retry_max_level,
+                criteria=retry_criteria,
+            )
+            corners1_retry, st_retry, err_retry = cv2.calcOpticalFlowPyrLK(
                 self.prev_image,
                 ctx.curr_image_grey,
                 ctx.corners0,
                 None,
-                **lk_params,
+                **retry_params,
             )
-        self._last_kernel_timings["lk_valid_count"] = int(np.sum(st))
+            retry_valid = int(np.sum(st_retry))
+            if retry_valid > valid_count:
+                corners1, st, err = corners1_retry, st_retry, err_retry
+                valid_count = retry_valid
+                self._last_kernel_timings["lk_retry_used"] = 1
+
+        self._last_kernel_timings["lk_valid_count"] = valid_count
 
         # Optional: reverse flow validation
         if self.config.rev_flow_enabled:
@@ -612,8 +894,9 @@ class OpticalFlow:
         # Update tracker
         if len(ctx.good_new) > 0:
             feature_params = self.feature_tracker.get_adaptive_params()
+            lk_valid = self._last_kernel_timings.get("lk_valid_count", 0)
             update_stats = self.feature_tracker.update_after_lk(
-                ctx.good_new, self.prev_image, feature_params
+                ctx.good_new, self.prev_image, feature_params, lk_valid
             )
             self._last_kernel_timings.update(update_stats)
             self._last_kernel_timings["post_lk_update_end_ns"] = time.time_ns()
