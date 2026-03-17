@@ -59,6 +59,7 @@ class OpticalFlowMetricsData:
     mode: str = "unknown"
     tracked_features_count: int = 0
     consecutive_failures: int = 0
+    divergence: float = 0.0  # Vertical flow estimate (expansion/contraction)
 
 
 @dataclasses.dataclass

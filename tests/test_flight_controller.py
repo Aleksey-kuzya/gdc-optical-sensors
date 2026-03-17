@@ -43,6 +43,7 @@ def build_controller_stub() -> MavLinkFlightController:
     controller._last_optical_flow_time_usec = None
     controller._last_optical_flow_sent_monotonic_s = None
     controller._last_frame_to_fc_latency_ms = None
+    controller._frame_latency_csv_path = None
     controller._config = SimpleNamespace(
         fc=SimpleNamespace(frame_latency_csv_path=None)
     )
@@ -258,7 +259,7 @@ class TestMailboxAndProcessing:
     def test_write_frame_latency_csv_writes_header_and_row(self, tmp_path):
         controller = build_controller_stub()
         csv_path = tmp_path / "frame_latency.csv"
-        controller._config.fc.frame_latency_csv_path = str(csv_path)
+        controller._frame_latency_csv_path = str(csv_path)
 
         controller._write_frame_latency_csv(
             frame_received_ns=1_000_000_000,
@@ -290,7 +291,7 @@ class TestMailboxAndProcessing:
 
     def test_write_frame_latency_csv_logs_debug_on_io_error(self):
         controller = build_controller_stub()
-        controller._config.fc.frame_latency_csv_path = "/tmp/frame_latency.csv"
+        controller._frame_latency_csv_path = "/tmp/frame_latency.csv"
 
         with patch(
             "GDCOpticalSensors.platforms.mav.flight_controller.open",

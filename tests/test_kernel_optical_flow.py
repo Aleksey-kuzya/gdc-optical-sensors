@@ -356,3 +356,45 @@ class TestOpticalFlowHelpers:
         assert of.get_flow_points() is None
         assert of.get_stabilized_frame() is None
         assert asyncio.run(of.wait_started()) is None
+
+    def test_compute_flow_divergence_handles_small_inputs(self):
+        of = OpticalFlow()
+        good_old = np.array([[1.0, 1.0], [2.0, 2.0]], dtype=np.float32)
+        flow_vectors = np.array([[0.1, 0.1], [0.1, 0.1]], dtype=np.float32)
+
+        div = of._compute_flow_divergence(good_old, flow_vectors, (100, 100))
+
+        assert div == 0.0
+
+    def test_compute_flow_divergence_filters_center_points(self):
+        of = OpticalFlow()
+        good_old = np.array(
+            [[50.0, 50.0], [50.5, 50.5], [51.0, 51.0]],
+            dtype=np.float32,
+        )
+        flow_vectors = np.array(
+            [[0.2, 0.2], [0.2, 0.2], [0.2, 0.2]],
+            dtype=np.float32,
+        )
+
+        div = of._compute_flow_divergence(good_old, flow_vectors, (100, 100))
+
+        assert div == 0.0
+
+    def test_compute_flow_divergence_returns_mean_and_getter(self):
+        of = OpticalFlow()
+        good_old = np.array(
+            [[10.0, 10.0], [90.0, 10.0], [10.0, 90.0], [90.0, 90.0]],
+            dtype=np.float32,
+        )
+        flow_vectors = np.array(
+            [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]],
+            dtype=np.float32,
+        )
+
+        div = of._compute_flow_divergence(good_old, flow_vectors, (100, 100))
+
+        assert isinstance(div, float)
+        assert div > 0.0
+        of.divergence = div
+        assert of.get_divergence() == div

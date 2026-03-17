@@ -620,6 +620,8 @@ class OpticalFlow:
         self.prev_image_time = None
         self.roll_vector = 0.0
         self.pitch_vector = 0.0
+        self.divergence = 0.0  # Vertical flow estimate (expansion/contraction)
+        self._image_shape: Optional[Tuple[int, int]] = None
 
         # Helpers
         self.flow_history = FlowHistory(
@@ -853,6 +855,7 @@ class OpticalFlow:
         if self.prev_image is None:
             self.prev_image = ctx.curr_image_grey
             self.prev_image_time = ctx.capture_time
+            self._image_shape = ctx.curr_image_grey.shape[:2]
             self._last_kernel_timings["exit_reason"] = "first_frame"
             self._last_kernel_timings["process_end_ns"] = time.time_ns()
             self.logger.warning(
@@ -972,6 +975,14 @@ class OpticalFlow:
             self.config.amplification_factor,
         )
 
+        # Compute divergence for vertical motion estimation
+        if self._image_shape is not None:
+            self.divergence = self._compute_flow_divergence(
+                ctx.good_old, ctx.flow_vectors, self._image_shape
+            )
+        else:
+            self.divergence = 0.0
+
         # Store results and history
         self.roll_vector = flow_x
         self.pitch_vector = flow_y
@@ -1024,10 +1035,81 @@ class OpticalFlow:
 
         return flow_x, flow_y
 
+    def _compute_flow_divergence(
+        self,
+        good_old: np.ndarray,
+        flow_vectors: np.ndarray,
+        image_shape: Tuple[int, int],
+    ) -> float:
+        """Compute flow field divergence for vertical motion estimation.
+
+        Divergence is estimated via radial component of flow vectors relative
+        to the image center. Positive divergence indicates downward motion
+        (expansion), negative indicates upward motion (contraction).
+
+        Args:
+            good_old: Point positions (N, 2) in pixels.
+            flow_vectors: Flow vectors (N, 2) in pixels.
+            image_shape: Image dimensions (height, width).
+
+        Returns:
+            Estimated divergence value (1/frame).
+        """
+        if len(good_old) < 3:
+            return 0.0
+
+        h, w = image_shape
+        cx, cy = w / 2.0, h / 2.0
+
+        # Reshape points to (N, 2) if needed
+        points = good_old.reshape(-1, 2)
+        flows = flow_vectors.reshape(-1, 2)
+
+        # Radial vectors from center to each point
+        radial = points - np.array([cx, cy])
+        distances = np.linalg.norm(radial, axis=1)
+
+        # Filter points too close to center (avoid division instability)
+        min_dist = min(w, h) * 0.05  # 5% of smaller dimension
+        valid = distances > min_dist
+
+        if np.sum(valid) < 3:
+            return 0.0
+
+        radial_valid = radial[valid]
+        distances_valid = distances[valid]
+        flows_valid = flows[valid]
+
+        # Normalized radial directions
+        radial_norm = radial_valid / distances_valid[:, np.newaxis]
+
+        # Project flow onto radial direction
+        radial_flow = np.sum(flows_valid * radial_norm, axis=1)
+
+        # Divergence estimate: radial_flow / distance
+        div_per_point = radial_flow / distances_valid
+
+        # MAD-based outlier filtering
+        median_div = np.median(div_per_point)
+        mad_div = np.median(np.abs(div_per_point - median_div))
+
+        if mad_div > 1e-9:
+            valid_div = (
+                np.abs(div_per_point - median_div)
+                <= self.config.outlier_threshold * mad_div
+            )
+            if np.sum(valid_div) > 0:
+                return float(np.mean(div_per_point[valid_div]))
+
+        return float(median_div)
+
     def reset_state(self):
-        """Reset roll and pitch vectors only (used on SUSPEND command)."""
+        """
+        Reset roll, pitch and divergence vectors (used on SUSPEND command).
+        """
         self.roll_vector = 0.0
         self.pitch_vector = 0.0
+        self.divergence = 0.0
 
     def reset_feature_tracking(self):
         """Full reset: features, history, failures."""
@@ -1042,6 +1124,10 @@ class OpticalFlow:
 
     def get_pitch_vector(self) -> float:
         return self.pitch_vector
+
+    def get_divergence(self) -> float:
+        """Get last computed flow divergence (vertical motion estimate)."""
+        return self.divergence
 
     def set_amplification_factor(self, factor: float):
         """Set flow amplification factor."""

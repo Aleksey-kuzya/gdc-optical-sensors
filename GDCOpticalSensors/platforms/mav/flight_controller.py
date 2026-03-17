@@ -26,6 +26,7 @@ from GDCOpticalSensors.platforms.types.data import (
     PressureData,
     RangefinderData,
 )
+from GDCOpticalSensors.utils.csv_logs import resolve_csv_log_path
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -46,9 +47,6 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         reconnect_enabled = kwargs.pop("reconnect_enabled", True)
         reconnect_timeout_s = kwargs.pop("reconnect_timeout_s", 3.0)
         reconnect_delay_s = kwargs.pop("reconnect_delay_s", 2.0)
-        kwargs.pop(
-            "frame_latency_csv_path", None
-        )  # используется из self._config.fc
 
         super().__init__(*args, **kwargs, heartbeat_wait=True)
         self._fc_online_last_time_s: float = None
@@ -69,6 +67,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._last_frame_to_fc_latency_ms: float | None = None
 
         self._config = OpticalFlowSyncConfigManager.load()
+        try:
+            self._frame_latency_csv_path = resolve_csv_log_path(
+                self._config,
+                "frame_latency",
+            )
+        except Exception as e:
+            self.logger.warning("Frame CSV logging disabled: %s", e)
+            self._frame_latency_csv_path = None
 
         # Параметры переподключения
         self._reconnect_enabled: bool = reconnect_enabled
@@ -422,7 +428,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         fc_sent_ns: int,
     ):
         """Пишет одну строку в CSV с временами по этапам пайплайна кадра."""
-        path = getattr(self._config.fc, "frame_latency_csv_path", None)
+        path = self._frame_latency_csv_path
         if not path:
             return
         processing_ms = (

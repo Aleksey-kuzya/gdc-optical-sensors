@@ -3,6 +3,7 @@ This module contains the code for the OpticalFlowLauncher class.
 """
 
 import multiprocessing as mp
+import os
 import sys
 import time
 
@@ -31,12 +32,56 @@ from GDCOpticalSensors.platforms.types.data import (
 from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoInputV4l2 as VideoInput,
 )
+from GDCOpticalSensors.utils.csv_logs import (
+    prepare_csv_logs_session,
+    resolve_csv_log_path,
+)
 from GDCOpticalSensors.utils.debugger import (
     Sib5xStatsMiner,
     Sib5xVideoRecorder,
     Sib5xVideoStream,
 )
 from GDCOpticalSensors.utils.session_manager import SessionDirectoryManager
+
+
+def _write_flow_vectors_debug(
+    path: str,
+    timestamp_ns: int,
+    flow_points: np.ndarray,
+    flow_vectors_x: np.ndarray,
+    flow_vectors_y: np.ndarray,
+    divergence: float,
+    roll_vector: float,
+    pitch_vector: float,
+    dt_s: float,
+):
+    """Write flow metrics to CSV file for debugging."""
+    try:
+        import csv
+
+        n_pts = 0
+        if flow_vectors_x is not None and len(flow_vectors_x) > 0:
+            n_pts = len(flow_vectors_x)
+
+        need_header = not os.path.exists(path) or os.path.getsize(path) == 0
+        with open(path, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if need_header:
+                writer.writerow(
+                    ["ts_ns", "dt_s", "div", "roll", "pitch", "n_pts"]
+                )
+            writer.writerow(
+                [
+                    timestamp_ns,
+                    f"{dt_s: .6f}",
+                    f"{divergence: .6f}",
+                    f"{roll_vector: .6f}",
+                    f"{pitch_vector: .6f}",
+                    n_pts,
+                ]
+            )
+    except Exception:
+        pass  # Silent fail for debug logging
 
 
 def optical_flow_loop(
@@ -51,7 +96,28 @@ def optical_flow_loop(
         mailbox: Mailbox
     """
     logger = get_logger("OpticalFlowLoop")
-    config = OpticalFlowSyncConfigManager.load().kernel
+    config_full = OpticalFlowSyncConfigManager.load()
+    config = config_full.kernel
+
+    try:
+        kernel_csv_path = resolve_csv_log_path(
+            config_full,
+            "kernel_latency",
+        )
+        flow_debug_path = resolve_csv_log_path(
+            config_full,
+            "flow_vectors",
+        )
+        if kernel_csv_path is not None or flow_debug_path is not None:
+            logger.info(
+                "CSV logs enabled: kernel_latency=%s, flow_vectors=%s",
+                kernel_csv_path or "disabled",
+                flow_debug_path or "disabled",
+            )
+    except Exception as e:
+        logger.warning("CSV logging disabled due to setup error: %s", e)
+        kernel_csv_path = None
+        flow_debug_path = None
 
     # Open video input
     video_input = VideoInput(**dict(config.video_input))
@@ -91,6 +157,7 @@ def optical_flow_loop(
         now_s: float,
         roll_vector: float,
         pitch_vector: float,
+        divergence: float,
         is_suspended: bool,
     ):
         nonlocal it, start_time, max_frame_gap_ms
@@ -98,14 +165,16 @@ def optical_flow_loop(
         if end_time - start_time > debug_period_s:
             logger.info(
                 "FPS: {0:4.1f}; "
-                "Roll vector: {1:+4.3f}; "
-                "Pitch vector: {2:+4.3f}; "
-                "Frame gap last/max: {3:5.1f}/{4:5.1f} ms; "
-                "Uptime: {5:6.1f} s; "
-                "Suspended: {6}".format(
+                "Roll: {1:+5.3f}; "
+                "Pitch: {2:+5.3f}; "
+                "Div: {3:+.4f}; "
+                "Frame gap last/max: {4:5.1f}/{5:5.1f} ms; "
+                "Uptime: {6:6.1f} s; "
+                "Suspended: {7}".format(
                     it / (end_time - start_time),
                     roll_vector,
                     pitch_vector,
+                    divergence,
                     last_frame_gap_ms,
                     max_frame_gap_ms,
                     now_s - loop_started_time_s,
@@ -205,7 +274,11 @@ def optical_flow_loop(
                     )
                 it += 1
                 _log_periodic_status(
-                    current_frame_time_s, roll_vector, pitch_vector, suspended
+                    current_frame_time_s,
+                    roll_vector,
+                    pitch_vector,
+                    0.0,
+                    suspended,
                 )
                 continue
 
@@ -220,7 +293,6 @@ def optical_flow_loop(
             )
 
             # Запись CSV по этапам ядра (отдельный файл)
-            kernel_csv_path = getattr(config, "kernel_latency_csv_path", None)
             if kernel_csv_path:
                 timings = of.get_last_kernel_timings()
                 if timings:
@@ -318,6 +390,7 @@ def optical_flow_loop(
             )
 
             # data for Stats miner
+            divergence = of.get_divergence()
             msg = Message(
                 "optical_flow_metrics",
                 OpticalFlowMetricsData(
@@ -332,9 +405,24 @@ def optical_flow_loop(
                     mode=mode,
                     tracked_features_count=tracked_features_count,
                     consecutive_failures=consecutive_failures,
+                    divergence=divergence,
                 ),
             )
             mailbox.put_output(msg)
+
+            # Debug: write flow vectors to file if configured
+            if flow_debug_path:
+                _write_flow_vectors_debug(
+                    flow_debug_path,
+                    of_received_timestamp_ns,
+                    flow_points,
+                    flow_vectors_x,
+                    flow_vectors_y,
+                    divergence,
+                    roll_vector,
+                    pitch_vector,
+                    dt_s,
+                )
 
             # data for video stream
             should_send_stream = config.video_output_enable and (
@@ -362,7 +450,11 @@ def optical_flow_loop(
 
             it += 1
             _log_periodic_status(
-                current_frame_time_s, roll_vector, pitch_vector, suspended
+                current_frame_time_s,
+                roll_vector,
+                pitch_vector,
+                divergence,
+                suspended,
             )
     except KeyboardInterrupt:
         logger.info("Optical Flow Loop stopping...: KeyboardInterrupt")
@@ -389,6 +481,14 @@ class Sib5xOpticalFlowLauncher:
         # Load configuration (full config for checking enabled flags)
         config_full = OpticalFlowSyncConfigManager.load()
         config = config_full.kernel
+
+        csv_logs_session_dir = None
+        try:
+            csv_logs_session_dir = prepare_csv_logs_session(config_full)
+        except Exception as e:
+            logger.warning("Failed to initialize CSV logs session: %s", e)
+        if csv_logs_session_dir:
+            logger.info("CSV logs session directory: %s", csv_logs_session_dir)
 
         # Feature flags
         of_upixel_enabled = getattr(config_full.of, "enabled", True)

@@ -341,15 +341,6 @@ class OpticalFlowKernelConfig(BaseModel):
 
     video_output_enable: bool = False
     debugger_enable: bool = False
-    # Путь к CSV с временами по этапам ядра (pre_process, get_features, lk,
-    # filter). Пусто = не писать.
-    kernel_latency_csv_path: Optional[str] = Field(
-        default=None,
-        description=(
-            "Путь к CSV для записи времени по этапам ядра optical flow "
-            "(pre_process, get_features, lk, filter)."
-        ),
-    )
     eco_mode: bool = Field(
         default=True,
         description=(
@@ -375,15 +366,6 @@ class MavLinkFCConfig(BaseModel):
 
     name: str = "zhuk"
     url: str = "udpin:127.0.0.1:14551"
-
-    # Путь к CSV с временами по этапам (кадр → полётник). Пусто = не писать.
-    frame_latency_csv_path: Optional[str] = Field(
-        default=None,
-        description=(
-            "Путь к CSV-файлу для записи времени кадра на каждом этапе "
-            "пайплайна. Если не задан, запись отключена."
-        ),
-    )
 
     # Параметры переподключения
     reconnect_enabled: bool = Field(
@@ -527,6 +509,68 @@ class RangefinderConfig(BaseModel):
     )
 
 
+class CsvLogsConfig(BaseModel):
+    """Унифицированные настройки CSV-логов для optical flow."""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Включить запись CSV-логов (latency + flow vectors) в директорию "
+            "с таймстемпом."
+        ),
+    )
+    root_dir: str = Field(
+        default="/var/log",
+        description=(
+            "Корневая директория логов. Будет создана подпапка сервиса и "
+            "подпапка с таймстемпом."
+        ),
+    )
+    app_subdir: str = Field(
+        default="gdc-optical-sensors",
+        description=(
+            "Путь внутри root_dir для CSV-логов сервиса optical flow."
+        ),
+    )
+    timestamp_format: str = Field(
+        default="%Y%m%d_%H%M%S",
+        description="Формат timestamp подпапки CSV-логов (strftime).",
+    )
+    performance_metrics_enabled: bool = Field(
+        default=False,
+        description=(
+            "Включить CSV-логи метрик производительности "
+            "(frame latency + kernel latency)."
+        ),
+    )
+    flow_vectors_enabled: bool = Field(
+        default=False,
+        description="Включить CSV-лог векторов оптического потока.",
+    )
+    frame_latency_filename: str = Field(
+        default="frame_latency.csv",
+        description="Имя CSV-файла latency этапа кадр->FC.",
+    )
+    kernel_latency_filename: str = Field(
+        default="kernel_latency.csv",
+        description="Имя CSV-файла latency этапов ядра optical flow.",
+    )
+    flow_vectors_filename: str = Field(
+        default="flow_vectors.csv",
+        description="Имя CSV-файла c векторами оптического потока.",
+    )
+    # DEPRECATED: используйте root_dir.
+    root_directory: Optional[str] = Field(
+        default=None,
+        description="Legacy fallback для совместимости со старыми конфигами.",
+    )
+    # DEPRECATED: используйте app_subdir.
+    service_subdirectory: Optional[str] = Field(
+        default=None,
+        description="Legacy fallback для совместимости со старыми конфигами.",
+    )
+
+
 class Config(BaseModel):
     """Optical flow configuration."""
 
@@ -536,6 +580,7 @@ class Config(BaseModel):
     fc: MavLinkFCConfig = Field(default_factory=MavLinkFCConfig)
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
     rangefinder: RangefinderConfig = Field(default_factory=RangefinderConfig)
+    csv_logs: CsvLogsConfig = Field(default_factory=CsvLogsConfig)
 
 
 class OpticalFlowConfigManager(AsyncConfigManager):
