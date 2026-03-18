@@ -128,3 +128,64 @@ def write_kernel_latency_row(
                 ]
             )
         w.writerow(row)
+
+
+def write_quality_debug_row(
+    path: str,
+    timestamp_ns: int,
+    payload: dict,
+    need_header: bool = False,
+) -> None:
+    """Пишет одну строку в CSV с разложением quality по компонентам."""
+    if not path or not payload:
+        return
+
+    header = [
+        "timestamp_ns",
+        "mode",
+        "quality",
+        "q_total",
+        "q_total_raw",
+        "q_illum",
+        "q_track",
+        "q_inlier",
+        "q_consistency",
+        "q_coverage",
+        "q_temporal",
+        "dt_s",
+        "roll_vector",
+        "pitch_vector",
+        "divergence",
+        "features_count",
+        "tracked_count",
+        "inlier_count",
+    ]
+    row = [
+        timestamp_ns,
+        payload.get("mode", ""),
+        payload.get("quality", ""),
+        payload.get("q_total", ""),
+        payload.get("q_total_raw", ""),
+        payload.get("q_illum", ""),
+        payload.get("q_track", ""),
+        payload.get("q_inlier", ""),
+        payload.get("q_consistency", ""),
+        payload.get("q_coverage", ""),
+        payload.get("q_temporal", ""),
+        payload.get("dt_s", ""),
+        payload.get("roll_vector", ""),
+        payload.get("pitch_vector", ""),
+        payload.get("divergence", ""),
+        payload.get("features_count", ""),
+        payload.get("tracked_count", ""),
+        payload.get("inlier_count", ""),
+    ]
+
+    need_header = (
+        need_header or not os.path.exists(path) or os.path.getsize(path) == 0
+    )
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if need_header:
+            w.writerow(header)
+        w.writerow(row)

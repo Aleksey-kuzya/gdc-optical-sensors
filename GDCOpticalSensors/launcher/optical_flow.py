@@ -15,7 +15,10 @@ from GDCOpticalSensors.core.base.mail import MailBox, MailServiceThread
 from GDCOpticalSensors.core.base.message import Message
 from GDCOpticalSensors.core.base.process import Process
 from GDCOpticalSensors.core.logger import get_logger
-from GDCOpticalSensors.kernel.latency_csv import write_kernel_latency_row
+from GDCOpticalSensors.kernel.latency_csv import (
+    write_kernel_latency_row,
+    write_quality_debug_row,
+)
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
 from GDCOpticalSensors.kernel.quality import (
     apply_quality_hard_gates,
@@ -114,16 +117,23 @@ def optical_flow_loop(
             config_full,
             "flow_vectors",
         )
+        quality_debug_path = resolve_csv_log_path(
+            config_full,
+            "quality_breakdown",
+        )
         if kernel_csv_path is not None or flow_debug_path is not None:
             logger.info(
-                "CSV logs enabled: kernel_latency=%s, flow_vectors=%s",
+                "CSV logs enabled: kernel_latency=%s, flow_vectors=%s, "
+                "quality=%s",
                 kernel_csv_path or "disabled",
                 flow_debug_path or "disabled",
+                quality_debug_path or "disabled",
             )
     except Exception as e:
         logger.warning("CSV logging disabled due to setup error: %s", e)
         kernel_csv_path = None
         flow_debug_path = None
+        quality_debug_path = None
 
     # Open video input
     video_input = VideoInput(**dict(config.video_input))
@@ -418,6 +428,8 @@ def optical_flow_loop(
             consistency_score = 0.0
             coverage_ratio = 0.0
             q_temporal = 1.0
+            tracked_count = features_count
+            inlier_count = 0
             q_total_raw = q_illum
             q_total = q_illum
 
@@ -426,6 +438,7 @@ def optical_flow_loop(
                 tracked_count = int(
                     track_stats.get("features_tracked_count", features_count)
                 )
+                inlier_count = int(track_stats.get("inlier_count", 0))
                 inlier_ratio = (
                     float(track_stats.get("inlier_ratio", 0.0))
                     if comp_cfg.inlier
@@ -624,6 +637,21 @@ def optical_flow_loop(
                     roll_vector,
                     pitch_vector,
                     dt_s,
+                )
+            if quality_debug_path:
+                write_quality_debug_row(
+                    quality_debug_path,
+                    of_received_timestamp_ns,
+                    {
+                        **last_quality_breakdown,
+                        "dt_s": float(dt_s),
+                        "roll_vector": float(roll_vector),
+                        "pitch_vector": float(pitch_vector),
+                        "divergence": float(divergence),
+                        "features_count": int(features_count),
+                        "tracked_count": int(tracked_count),
+                        "inlier_count": int(inlier_count),
+                    },
                 )
 
             # data for video stream

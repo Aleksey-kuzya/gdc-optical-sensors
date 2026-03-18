@@ -750,6 +750,20 @@ class CsvLogsConfig(BaseModel):
         default=False,
         description="Включить CSV-лог векторов оптического потока.",
     )
+    quality_breakdown_enabled: bool | None = Field(
+        default=False,
+        description=(
+            "Включить CSV-лог breakdown качества. "
+            "Если null, используется performance_metrics_enabled."
+        ),
+    )
+    rangefinder_debug_enabled: bool | None = Field(
+        default=False,
+        description=(
+            "Включить CSV-лог debug дальномера. "
+            "Если null, используется performance_metrics_enabled."
+        ),
+    )
     frame_latency_filename: str = Field(
         default="frame_latency.csv",
         description="Имя CSV-файла latency этапа кадр->FC.",
@@ -761,6 +775,14 @@ class CsvLogsConfig(BaseModel):
     flow_vectors_filename: str = Field(
         default="flow_vectors.csv",
         description="Имя CSV-файла c векторами оптического потока.",
+    )
+    quality_breakdown_filename: str = Field(
+        default="quality_breakdown.csv",
+        description="Имя CSV-файла с декомпозицией quality по компонентам.",
+    )
+    rangefinder_debug_filename: str = Field(
+        default="rangefinder_debug.csv",
+        description="Имя CSV-файла с телеметрией дальномера (debug).",
     )
     # DEPRECATED: используйте root_dir.
     root_directory: Optional[str] = Field(

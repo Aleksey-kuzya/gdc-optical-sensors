@@ -15,6 +15,8 @@ _LOG_KIND_TO_FILENAME_FIELD = {
     "frame_latency": "frame_latency_filename",
     "kernel_latency": "kernel_latency_filename",
     "flow_vectors": "flow_vectors_filename",
+    "quality_breakdown": "quality_breakdown_filename",
+    "rangefinder_debug": "rangefinder_debug_filename",
 }
 
 
@@ -81,9 +83,29 @@ def resolve_csv_log_path(config, log_kind: str) -> str | None:
         getattr(csv_logs_cfg, "performance_metrics_enabled", False)
     )
     flow_enabled = bool(getattr(csv_logs_cfg, "flow_vectors_enabled", False))
+    quality_enabled_cfg = getattr(
+        csv_logs_cfg, "quality_breakdown_enabled", None
+    )
+    rangefinder_enabled_cfg = getattr(
+        csv_logs_cfg, "rangefinder_debug_enabled", None
+    )
+    quality_enabled = (
+        perf_enabled
+        if quality_enabled_cfg is None
+        else bool(quality_enabled_cfg)
+    )
+    rangefinder_enabled = (
+        perf_enabled
+        if rangefinder_enabled_cfg is None
+        else bool(rangefinder_enabled_cfg)
+    )
     if log_kind == "flow_vectors" and not flow_enabled:
         return None
     if log_kind in ("frame_latency", "kernel_latency") and not perf_enabled:
+        return None
+    if log_kind == "quality_breakdown" and not quality_enabled:
+        return None
+    if log_kind == "rangefinder_debug" and not rangefinder_enabled:
         return None
 
     filename_field = _LOG_KIND_TO_FILENAME_FIELD.get(log_kind)

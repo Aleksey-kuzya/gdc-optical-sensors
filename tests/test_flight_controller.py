@@ -36,6 +36,7 @@ def build_controller_stub() -> MavLinkFlightController:
         _short=None,
         _long=None,
         _last_mode="none",
+        _is_fresh=lambda *_args, **_kwargs: False,
     )
     controller._last_optical_flow_x = None
     controller._last_optical_flow_y = None
@@ -44,6 +45,7 @@ def build_controller_stub() -> MavLinkFlightController:
     controller._last_optical_flow_sent_monotonic_s = None
     controller._last_frame_to_fc_latency_ms = None
     controller._frame_latency_csv_path = None
+    controller._rangefinder_debug_csv_path = None
     controller._config = SimpleNamespace(
         fc=SimpleNamespace(frame_latency_csv_path=None)
     )
@@ -305,6 +307,127 @@ class TestMailboxAndProcessing:
             )
 
         controller.logger.debug.assert_called_once()
+
+    def test_write_rangefinder_debug_csv_returns_when_path_not_set(self):
+        controller = build_controller_stub()
+        data = RangefinderData(
+            time_usec=1,
+            sensor_id=1,
+            distance_cm=100,
+            min_distance_cm=10,
+            max_distance_cm=500,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+            quality=120,
+            source="short",
+        )
+
+        controller._write_rangefinder_debug_csv(data)
+
+        controller.logger.debug.assert_not_called()
+
+    def test_write_rangefinder_debug_csv_writes_header_and_row(self, tmp_path):
+        controller = build_controller_stub()
+        csv_path = tmp_path / "rangefinder_debug.csv"
+        controller._rangefinder_debug_csv_path = str(csv_path)
+        controller._fc_online_last_time_s = 10.0
+        controller._heartbeat_timeout_s = 5.0
+        controller._armed = True
+        short_data = RangefinderData(
+            time_usec=111000,
+            sensor_id=10,
+            distance_cm=120,
+            min_distance_cm=10,
+            max_distance_cm=500,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+            quality=190,
+            source="mav_of",
+        )
+        long_data = RangefinderData(
+            time_usec=222000,
+            sensor_id=11,
+            distance_cm=330,
+            min_distance_cm=20,
+            max_distance_cm=4000,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+            quality=210,
+            source="lidar2000",
+        )
+        controller._rangefinder_controller._short = SimpleNamespace(
+            data=short_data,
+            arrival_ts=11.5,
+        )
+        controller._rangefinder_controller._long = SimpleNamespace(
+            data=long_data,
+            arrival_ts=10.8,
+        )
+        controller._rangefinder_controller._last_mode = "BLEND"
+        controller._rangefinder_controller._is_fresh = (
+            lambda _tr, _now, kind: kind == "short"
+        )
+        data = RangefinderData(
+            time_usec=123456,
+            sensor_id=7,
+            distance_cm=321,
+            min_distance_cm=20,
+            max_distance_cm=1000,
+            orientation=0,
+            covariance=0,
+            sensor_type=0,
+            quality=200,
+            source="rangefinder_fused",
+        )
+
+        with (
+            patch(
+                "GDCOpticalSensors.platforms.mav."
+                "flight_controller.time.monotonic",
+                return_value=12.0,
+            ),
+            patch(
+                "GDCOpticalSensors.platforms.mav."
+                "flight_controller.time.time_ns",
+                return_value=999999,
+            ),
+            patch(
+                "GDCOpticalSensors.platforms.mav."
+                "flight_controller.time.perf_counter",
+                return_value=12.0,
+            ),
+        ):
+            controller._write_rangefinder_debug_csv(data)
+
+        with csv_path.open("r", encoding="utf-8", newline="") as file:
+            rows = list(csv.reader(file))
+
+        assert rows[0][0:5] == [
+            "timestamp_ns",
+            "mode",
+            "short_distance_cm",
+            "short_quality",
+            "short_age_ms",
+        ]
+        assert rows[1][0:5] == ["999999", "BLEND", "120", "190", "500"]
+        row_map = dict(zip(rows[0], rows[1]))
+        assert row_map["short_fresh"] == "1"
+        assert row_map["long_distance_cm"] == "330"
+        assert row_map["long_quality"] == "210"
+        assert int(row_map["long_age_ms"]) in (1199, 1200)
+        assert row_map["long_fresh"] == "0"
+        assert row_map["selected_distance_cm"] == "321"
+        assert row_map["selected_quality"] == "200"
+        assert row_map["selected_source"] == "rangefinder_fused"
+        assert row_map["selected_sensor_id"] == "7"
+        assert row_map["selected_time_usec"] == "123456"
+        assert row_map["selected_min_distance_cm"] == "20"
+        assert row_map["selected_max_distance_cm"] == "1000"
+        assert row_map["armed"] == "1"
+        assert row_map["fc_online"] == "1"
 
     def test_mailbox_callback_ignores_empty_and_unknown_message_type(self):
         controller = build_controller_stub()

@@ -13,12 +13,16 @@ def _cfg(**kwargs):
         "enabled": True,
         "performance_metrics_enabled": True,
         "flow_vectors_enabled": True,
+        "quality_breakdown_enabled": None,
+        "rangefinder_debug_enabled": None,
         "root_dir": "/tmp/csv-logs",
         "app_subdir": "gdc-test",
         "timestamp_format": "%Y",
         "frame_latency_filename": "frame.csv",
         "kernel_latency_filename": "kernel.csv",
         "flow_vectors_filename": "flow.csv",
+        "quality_breakdown_filename": "quality.csv",
+        "rangefinder_debug_filename": "rf.csv",
     }
     defaults.update(kwargs)
     return SimpleNamespace(**defaults)
@@ -109,10 +113,16 @@ def test_resolve_csv_log_path_for_kinds_and_errors(tmp_path, monkeypatch):
     frame_path = csv_logs.resolve_csv_log_path(config, "frame_latency")
     kernel_path = csv_logs.resolve_csv_log_path(config, "kernel_latency")
     flow_path = csv_logs.resolve_csv_log_path(config, "flow_vectors")
+    quality_path = csv_logs.resolve_csv_log_path(config, "quality_breakdown")
+    rangefinder_path = csv_logs.resolve_csv_log_path(
+        config, "rangefinder_debug"
+    )
 
     assert frame_path.endswith("/frame.csv")
     assert kernel_path.endswith("/kernel.csv")
     assert flow_path.endswith("/flow.csv")
+    assert quality_path.endswith("/quality.csv")
+    assert rangefinder_path.endswith("/rf.csv")
 
     config_no_perf = SimpleNamespace(
         csv_logs=_cfg(
@@ -126,6 +136,14 @@ def test_resolve_csv_log_path_for_kinds_and_errors(tmp_path, monkeypatch):
     )
     assert (
         csv_logs.resolve_csv_log_path(config_no_perf, "kernel_latency") is None
+    )
+    assert (
+        csv_logs.resolve_csv_log_path(config_no_perf, "quality_breakdown")
+        is None
+    )
+    assert (
+        csv_logs.resolve_csv_log_path(config_no_perf, "rangefinder_debug")
+        is None
     )
 
     config_no_flow = SimpleNamespace(
@@ -141,3 +159,29 @@ def test_resolve_csv_log_path_for_kinds_and_errors(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError):
         csv_logs.resolve_csv_log_path(config, "unknown-kind")
+
+
+def test_resolve_csv_log_path_independent_quality_and_rangefinder_flags(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv(csv_logs.CSV_LOG_SESSION_DIR_ENV, raising=False)
+    config = SimpleNamespace(
+        csv_logs=_cfg(
+            root_dir=str(tmp_path),
+            performance_metrics_enabled=False,
+            flow_vectors_enabled=False,
+            quality_breakdown_enabled=True,
+            rangefinder_debug_enabled=False,
+        )
+    )
+
+    quality_path = csv_logs.resolve_csv_log_path(config, "quality_breakdown")
+    rangefinder_path = csv_logs.resolve_csv_log_path(
+        config, "rangefinder_debug"
+    )
+    frame_path = csv_logs.resolve_csv_log_path(config, "frame_latency")
+
+    assert quality_path is not None
+    assert quality_path.endswith("/quality.csv")
+    assert rangefinder_path is None
+    assert frame_path is None

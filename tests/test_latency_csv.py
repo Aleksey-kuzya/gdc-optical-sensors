@@ -2,7 +2,10 @@
 
 import csv
 
-from GDCOpticalSensors.kernel.latency_csv import write_kernel_latency_row
+from GDCOpticalSensors.kernel.latency_csv import (
+    write_kernel_latency_row,
+    write_quality_debug_row,
+)
 
 
 def test_write_kernel_latency_row_returns_without_path_or_timings(tmp_path):
@@ -135,3 +138,44 @@ def test_write_kernel_latency_row_appends_without_duplicate_header(tmp_path):
     assert rows[0][0] == "frame_entered_ns"
     assert rows[1][0] == "1000000000"
     assert rows[2][0] == "2000000000"
+
+
+def test_write_quality_debug_row_writes_header_and_data(tmp_path):
+    out_path = tmp_path / "quality_debug.csv"
+    payload = {
+        "mode": "track",
+        "quality": 210,
+        "q_total": 0.82,
+        "q_total_raw": 0.84,
+        "q_illum": 0.90,
+        "q_track": 0.75,
+        "q_inlier": 0.80,
+        "q_consistency": 0.88,
+        "q_coverage": 0.66,
+        "q_temporal": 0.92,
+        "dt_s": 0.02,
+        "roll_vector": 0.12,
+        "pitch_vector": -0.08,
+        "divergence": 0.01,
+        "features_count": 25,
+        "tracked_count": 24,
+        "inlier_count": 20,
+    }
+
+    write_quality_debug_row(str(out_path), 123456789, payload)
+
+    with out_path.open("r", encoding="utf-8", newline="") as file:
+        rows = list(csv.reader(file))
+
+    assert rows[0][0:5] == [
+        "timestamp_ns",
+        "mode",
+        "quality",
+        "q_total",
+        "q_total_raw",
+    ]
+    assert rows[1][0:5] == ["123456789", "track", "210", "0.82", "0.84"]
+    row_map = dict(zip(rows[0], rows[1]))
+    assert row_map["features_count"] == "25"
+    assert row_map["tracked_count"] == "24"
+    assert row_map["inlier_count"] == "20"

@@ -75,6 +75,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         except Exception as e:
             self.logger.warning("Frame CSV logging disabled: %s", e)
             self._frame_latency_csv_path = None
+        try:
+            self._rangefinder_debug_csv_path = resolve_csv_log_path(
+                self._config,
+                "rangefinder_debug",
+            )
+        except Exception as e:
+            self.logger.warning("Rangefinder CSV logging disabled: %s", e)
+            self._rangefinder_debug_csv_path = None
 
         # Параметры переподключения
         self._reconnect_enabled: bool = reconnect_enabled
@@ -481,6 +489,136 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         except Exception as e:
             self.logger.debug("Frame latency CSV write skipped: %s", e)
 
+    def _write_rangefinder_debug_csv(self, data: RangefinderData):
+        """Пишет debug-строку по дальномеру в CSV (raw + fused)."""
+        path = self._rangefinder_debug_csv_path
+        if not path:
+            return
+        try:
+            now_mono = time.monotonic()
+            now_perf = time.perf_counter()
+            fc_online = (
+                self._fc_online_last_time_s is not None
+                and (now_mono - self._fc_online_last_time_s)
+                < self._heartbeat_timeout_s
+            )
+            short_tr = self._rangefinder_controller._short
+            long_tr = self._rangefinder_controller._long
+            mode = self._rangefinder_controller._last_mode
+
+            short_distance_cm = (
+                int(short_tr.data.distance_cm) if short_tr is not None else ""
+            )
+            short_quality = (
+                (
+                    int(short_tr.data.quality)
+                    if short_tr.data.quality is not None
+                    else ""
+                )
+                if short_tr is not None
+                else ""
+            )
+            short_age_ms = (
+                int((now_perf - short_tr.arrival_ts) * 1000)
+                if short_tr is not None
+                else ""
+            )
+            short_fresh = (
+                int(
+                    self._rangefinder_controller._is_fresh(
+                        short_tr,
+                        now_perf,
+                        kind="short",
+                    )
+                )
+                if short_tr is not None
+                else ""
+            )
+
+            long_distance_cm = (
+                int(long_tr.data.distance_cm) if long_tr is not None else ""
+            )
+            long_quality = (
+                (
+                    int(long_tr.data.quality)
+                    if long_tr.data.quality is not None
+                    else ""
+                )
+                if long_tr is not None
+                else ""
+            )
+            long_age_ms = (
+                int((now_perf - long_tr.arrival_ts) * 1000)
+                if long_tr is not None
+                else ""
+            )
+            long_fresh = (
+                int(
+                    self._rangefinder_controller._is_fresh(
+                        long_tr,
+                        now_perf,
+                        kind="long",
+                    )
+                )
+                if long_tr is not None
+                else ""
+            )
+
+            need_header = (
+                not os.path.exists(path) or os.path.getsize(path) == 0
+            )
+            with open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if need_header:
+                    w.writerow(
+                        [
+                            "timestamp_ns",
+                            "mode",
+                            "short_distance_cm",
+                            "short_quality",
+                            "short_age_ms",
+                            "short_fresh",
+                            "long_distance_cm",
+                            "long_quality",
+                            "long_age_ms",
+                            "long_fresh",
+                            "selected_distance_cm",
+                            "selected_quality",
+                            "selected_source",
+                            "selected_sensor_id",
+                            "selected_time_usec",
+                            "selected_min_distance_cm",
+                            "selected_max_distance_cm",
+                            "armed",
+                            "fc_online",
+                        ]
+                    )
+                w.writerow(
+                    [
+                        time.time_ns(),
+                        str(mode) if mode is not None else "",
+                        short_distance_cm,
+                        short_quality,
+                        short_age_ms,
+                        short_fresh,
+                        long_distance_cm,
+                        long_quality,
+                        long_age_ms,
+                        long_fresh,
+                        int(data.distance_cm),
+                        int(data.quality) if data.quality is not None else "",
+                        data.source or "",
+                        int(data.sensor_id),
+                        int(data.time_usec),
+                        int(data.min_distance_cm),
+                        int(data.max_distance_cm),
+                        int(self._armed),
+                        int(fc_online),
+                    ]
+                )
+        except Exception as e:
+            self.logger.debug("Rangefinder debug CSV write skipped: %s", e)
+
     @MavLinkEntry.callback(5.0, False)  # Explicitly disabled for this method
     def _process_optical_flow_message(self, msg):
         """Process optical flow message."""
@@ -570,6 +708,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             return
 
         # Отправляем выбранные данные
+        self._write_rangefinder_debug_csv(selected)
         self._send_rangefinder(selected)
 
     def _calculate_min_max_distances(
