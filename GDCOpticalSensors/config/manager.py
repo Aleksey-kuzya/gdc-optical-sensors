@@ -20,7 +20,8 @@ from pydantic import BaseModel, ValidationError
 from GDCOpticalSensors.core.logger import get_logger
 
 
-CONFIG_PATH = "/etc/gdc/GDCOpticalSensors/config.json"
+DEFAULT_CONFIG_PATH = "/etc/gdc/GDCOpticalSensors/config.json"
+CONFIG_PATH = os.environ.get("GDC_CONFIG_PATH", DEFAULT_CONFIG_PATH)
 
 LOCK_TIMEOUT = 30.0  # seconds
 LOCK_RETRY_DELAY = 0.1  # seconds

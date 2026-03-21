@@ -28,3 +28,12 @@ obj-*/
 .debs
 
 debian-build/
+
+# SITL temporary/generated artifacts
+configs/sitl_generated.json
+configs/sitl_extra_serial.parm
+logs/sitl/
+sim_frame_*.png
+tiled_detection_metrics.json
+my_route.json
+config.json

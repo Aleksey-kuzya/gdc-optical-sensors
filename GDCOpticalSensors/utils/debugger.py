@@ -14,8 +14,8 @@ from GDCOpticalSensors.platforms.types.data import (
     OpticalFlowMetricsData,
     PressureData,
 )
-from GDCOpticalSensors.platforms.video.gst import create_video_recorder
 from GDCOpticalSensors.platforms.video.gst import (
+    create_video_recorder,
     CvGstVideoOutputRtsp,
     CvGstVideoOutputShmem,
 )
@@ -152,15 +152,21 @@ class Sib5xVideoStream:
         config = OpticalFlowSyncConfigManager.load()
         width = config.kernel.video_input.width
         height = config.kernel.video_input.height
-        # Важно: частота выдачи видеострима должна соответствовать video_output.dst_fps,
-        # иначе мы можем генерировать кадров больше, чем способен принять энкодер/сеть,
+        # Важно: частота выдачи видеострима должна соответствовать
+        # video_output.dst_fps, иначе мы можем генерировать кадров больше,
+        # чем способен принять энкодер/сеть,
         # и это приводит к накоплению задержки/дропам.
         vo_cfg = config.kernel.video_output
         fps = getattr(vo_cfg, "dst_fps", config.kernel.video_input.dst_fps)
+        mode = getattr(vo_cfg, "mode", "shm")
+        window_name = "GDC Optical Flow Stream"
+        video_output = None
 
         # Open video output
-        if config.kernel.video_output_enable and getattr(vo_cfg, "enabled", True):
-            if getattr(vo_cfg, "mode", "shm") == "rtsp":
+        if config.kernel.video_output_enable and getattr(
+            vo_cfg, "enabled", True
+        ):
+            if mode == "rtsp":
                 video_output = CvGstVideoOutputRtsp(
                     width=width,
                     height=height,
@@ -170,14 +176,30 @@ class Sib5xVideoStream:
                     h264_bitrate=getattr(vo_cfg, "h264_bitrate", 1_000_000),
                     h264_gop=getattr(vo_cfg, "h264_gop", 60),
                 )
-            else:
+                video_output.open()
+            elif mode == "shm":
                 video_output = CvGstVideoOutputShmem(
                     width=width,
                     height=height,
                     dst_fps=vo_cfg.dst_fps,
                     socket_path=vo_cfg.socket_path,
                 )
-            video_output.open()
+                video_output.open()
+            elif mode == "window":
+                cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+                logger.info("Video stream in local window mode")
+            else:
+                logger.warning(
+                    "Unknown video output mode '%s', fallback to shm", mode
+                )
+                mode = "shm"
+                video_output = CvGstVideoOutputShmem(
+                    width=width,
+                    height=height,
+                    dst_fps=vo_cfg.dst_fps,
+                    socket_path=vo_cfg.socket_path,
+                )
+                video_output.open()
 
         start_event.set()
 
@@ -193,8 +215,10 @@ class Sib5xVideoStream:
 
                 msg = mailbox.get_input_wait(timeout=1 / fps / 10)
 
-                # Защита от накопления задержки: дропаем очередь, оставляя самый свежий кадр.
-                # Это гарантирует, что мы не будем "догонять хвост" при просадках.
+                # Защита от накопления задержки: дропаем очередь,
+                # оставляя самый свежий кадр.
+                # Это гарантирует, что мы не будем "догонять хвост"
+                # при просадках.
                 if msg is not None and msg.get_type() == "optical_flow_stream":
                     latest = msg
                     while True:
@@ -213,22 +237,26 @@ class Sib5xVideoStream:
                     frame = prev_frame
                 elif msg.get_type() == "optical_flow_stream":
                     data = msg.get_data()
-                    # Проверяем лаг относительно момента получения кадра на входе (perf_counter_ns).
-                    # timestamp создаётся в optical_flow_loop: time.perf_counter_ns()
+                    # Проверяем лаг относительно момента получения кадра
+                    # на входе (perf_counter_ns).
+                    # timestamp создаётся в optical_flow_loop:
+                    # time.perf_counter_ns()
                     if hasattr(data, "timestamp_ns") and data.timestamp_ns:
-                        lag_s = (time.perf_counter_ns() - data.timestamp_ns) / 1e9
+                        lag_s = (
+                            time.perf_counter_ns() - data.timestamp_ns
+                        ) / 1e9
                         max_lag_s = getattr(vo_cfg, "max_lag_s", 0.5)
                         if lag_s > max_lag_s:
                             logger.warning(
-                                "Video stream lag too high: {0:.3f}s > {1:.3f}s. "
-                                "Dropping queued frames.".format(lag_s, max_lag_s)
+                                (
+                                    "Video stream lag too high: %.3fs > "
+                                    "%.3fs. Dropping queued frames."
+                                ),
+                                lag_s,
+                                max_lag_s,
                             )
 
-                    out_fmt = (
-                        "BGR"
-                        if getattr(vo_cfg, "mode", "shm") == "rtsp"
-                        else "NV12"
-                    )
+                    out_fmt = "BGR" if mode in ("rtsp", "window") else "NV12"
                     frame = draw_optical_flow_vectors(
                         data.frame,
                         data.roll_vector,
@@ -243,7 +271,15 @@ class Sib5xVideoStream:
                     prev_frame = frame
 
                 if should_send and frame is not None:
-                    video_output.put_frame(frame)
+                    if mode == "window":
+                        cv2.imshow(window_name, frame)
+                        key = cv2.waitKey(1) & 0xFF
+                        if key in (27, ord("q"), ord("Q")):
+                            logger.info("Video window closed by user")
+                            stop_event.set()
+                            break
+                    elif video_output is not None:
+                        video_output.put_frame(frame)
                     last_stream_time = now_time
 
         except KeyboardInterrupt:
@@ -255,7 +291,10 @@ class Sib5xVideoStream:
         stop_event.set()
         start_event.clear()
 
-        video_output.close()
+        if video_output is not None:
+            video_output.close()
+        if mode == "window":
+            cv2.destroyAllWindows()
 
         logger.info("Sib5xVideoStream stopped")
 
@@ -301,7 +340,8 @@ class Sib5xVideoRecorder:
             while not stop_event.is_set():
                 msg = mailbox.get_input_wait()
                 if msg is None:
-                    # Mailbox returns None on timeout; this is normal when stream
+                    # Mailbox returns None on timeout;
+                    # this is normal when stream
                     # messages are temporarily absent. Do not spam error logs.
                     continue
                 if msg.get_type() == "optical_flow_stream":

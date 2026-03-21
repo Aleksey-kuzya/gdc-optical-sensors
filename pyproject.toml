@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 gdc-optical-flow-sensor = "GDCOpticalSensors.launcher.optical_flow:Sib5xOpticalFlowLauncher.start"
+gdc-optical-flow-sensor-sitl = "GDCOpticalSensors.launcher.optical_flow_sitl:Sib5xOpticalFlowSITLLauncher.start"
 
 # Linters options
 [project.optional-dependencies]

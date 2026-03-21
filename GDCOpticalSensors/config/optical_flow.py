@@ -46,8 +46,9 @@ class VideoStreamConfig(BaseModel):
     mode: str = Field(
         default="rtsp",
         description=(
-            "Куда выводить видеопоток: 'shm' (shmsink) или 'rtsp' (publish в "
-            "mediamtx через rtspclientsink)"
+            "Куда выводить видеопоток: 'shm' (shmsink), 'rtsp' (publish в "
+            "mediamtx через rtspclientsink) или 'window' "
+            "(локальное OpenCV окно)"
         ),
     )
     socket_path: str = "/tmp/gst_shm_stream"
@@ -796,6 +797,254 @@ class CsvLogsConfig(BaseModel):
     )
 
 
+class SimulationMapConfig(BaseModel):
+    """Настройки карты/текстуры для 3D-симуляции."""
+
+    texture_path: str = Field(
+        default="",
+        description=(
+            "Путь к текстуре карты (PNG/JPG). "
+            "Если пусто, используется процедурная шахматная текстура."
+        ),
+    )
+    size_m: float = Field(
+        default=100.0,
+        ge=1.0,
+        description=(
+            "Размер карты в метрах " "(квадратная плоскость size_m x size_m)."
+        ),
+    )
+    tile_repeat: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "Количество повторений текстуры по каждой оси. "
+            "Увеличивает детализацию для оптического потока."
+        ),
+    )
+
+
+class SimulationCameraConfig(BaseModel):
+    """Настройки виртуальной камеры для симуляции."""
+
+    fov_deg: float = Field(
+        default=60.0,
+        ge=10.0,
+        le=180.0,
+        description="Угол обзора камеры (FOV) в градусах.",
+    )
+    width: int = Field(
+        default=640,
+        ge=64,
+        description="Ширина рендера в пикселях.",
+    )
+    height: int = Field(
+        default=480,
+        ge=64,
+        description="Высота рендера в пикселях.",
+    )
+    fps: int = Field(
+        default=60,
+        ge=1,
+        le=240,
+        description="Целевой FPS рендера камеры.",
+    )
+    near_clip: float = Field(
+        default=0.1,
+        ge=0.01,
+        description="Ближняя плоскость отсечения (м).",
+    )
+    far_clip: float = Field(
+        default=1000.0,
+        ge=1.0,
+        description="Дальняя плоскость отсечения (м).",
+    )
+    rotation_deg: int = Field(
+        default=0,
+        description=(
+            "Поворот выходного кадра в градусах. "
+            "Рекомендуемые значения: 0, 90, 180, 270 (или эквивалентные "
+            "отрицательные, например -90)."
+        ),
+    )
+
+
+class SimulationSensorNoiseConfig(BaseModel):
+    """Настройки шума для симулируемых датчиков."""
+
+    rangefinder_noise_cm: float = Field(
+        default=2.0,
+        ge=0.0,
+        description="Стандартное отклонение шума дальномера (см).",
+    )
+    rangefinder_delay_ms: float = Field(
+        default=10.0,
+        ge=0.0,
+        description="Задержка дальномера (мс).",
+    )
+    imu_accel_noise: float = Field(
+        default=0.01,
+        ge=0.0,
+        description="Шум акселерометра (м/с^2).",
+    )
+    imu_gyro_noise: float = Field(
+        default=0.001,
+        ge=0.0,
+        description="Шум гироскопа (рад/с).",
+    )
+    imu_delay_ms: float = Field(
+        default=5.0,
+        ge=0.0,
+        description="Задержка IMU (мс).",
+    )
+
+
+class SimulationPhysicsConfig(BaseModel):
+    """Настройки физики симуляции."""
+
+    gravity: float = Field(
+        default=9.81,
+        ge=0.0,
+        description="Ускорение свободного падения (м/с^2).",
+    )
+    physics_hz: int = Field(
+        default=240,
+        ge=60,
+        description="Частота шага физического движка (Гц).",
+    )
+    max_velocity_ms: float = Field(
+        default=20.0,
+        ge=1.0,
+        description="Максимальная скорость камеры/дрона (м/с).",
+    )
+    max_acceleration_ms2: float = Field(
+        default=10.0,
+        ge=1.0,
+        description="Максимальное ускорение (м/с^2).",
+    )
+
+
+class SimulationSITLConfig(BaseModel):
+    """Настройки интеграции с ArduPilot SITL."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Запускать ArduPilot SITL автоматически при старте симуляции."
+        ),
+    )
+    ardupilot_path: str = Field(
+        default="",
+        description=(
+            "Путь к директории ardupilot "
+            "(содержит Tools/autotest/sim_vehicle.py). "
+            "Если пусто, используется переменная ARDUPILOT_HOME "
+            "или ищется в PATH."
+        ),
+    )
+    vehicle: str = Field(
+        default="copter",
+        description="Тип транспорта: copter, plane, rover и т.д.",
+    )
+    frame: str = Field(
+        default="quad",
+        description="Тип рамы (quad, hexa, octa и т.д.).",
+    )
+    speedup: int = Field(
+        default=1,
+        ge=1,
+        le=10,
+        description="Ускорение симуляции SITL (1 = реальное время).",
+    )
+    instance: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Номер экземпляра SITL " "(для нескольких одновременных запусков)."
+        ),
+    )
+    mavlink_port_in: int = Field(
+        default=14551,
+        ge=1024,
+        le=65535,
+        description="UDP-порт для входящих сообщений от SITL к OF-сервису.",
+    )
+    mavlink_port_out: int = Field(
+        default=14550,
+        ge=1024,
+        le=65535,
+        description="UDP-порт для исходящих сообщений к SITL.",
+    )
+    extra_args: str = Field(
+        default="",
+        description=(
+            "Дополнительные аргументы командной строки для sim_vehicle.py."
+        ),
+    )
+
+
+class SimulationInitialStateConfig(BaseModel):
+    """Начальное состояние дрона в симуляции."""
+
+    position_x_m: float = Field(
+        default=0.0,
+        description="Начальная X-позиция (м).",
+    )
+    position_y_m: float = Field(
+        default=0.0,
+        description="Начальная Y-позиция (м).",
+    )
+    altitude_m: float = Field(
+        default=5.0,
+        ge=0.1,
+        description="Начальная высота над плоскостью (м).",
+    )
+    yaw_deg: float = Field(
+        default=0.0,
+        description="Начальный курс (градусы, 0=север).",
+    )
+
+
+class SimulationConfig(BaseModel):
+    """
+    Настройки 3D-симуляции для тестирования оптического потока без реального
+    оборудования.
+
+    Если enabled=True, вместо реальной камеры/датчиков используется
+    виртуальный рендер и синтетические данные сенсоров.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Включить режим симуляции. При enabled=True вместо "
+            "реальной камеры "
+            "используется виртуальный рендер, а реальные датчики отключаются."
+        ),
+    )
+    engine: str = Field(
+        default="pybullet",
+        description=(
+            "Движок симуляции: 'pybullet' (лёгкий, кросс-платформенный) или "
+            "'opencv' (только рендер без физики, для простых тестов)."
+        ),
+    )
+    map: SimulationMapConfig = Field(default_factory=SimulationMapConfig)
+    camera: SimulationCameraConfig = Field(
+        default_factory=SimulationCameraConfig
+    )
+    sensors: SimulationSensorNoiseConfig = Field(
+        default_factory=SimulationSensorNoiseConfig
+    )
+    physics: SimulationPhysicsConfig = Field(
+        default_factory=SimulationPhysicsConfig
+    )
+    sitl: SimulationSITLConfig = Field(default_factory=SimulationSITLConfig)
+    initial_state: SimulationInitialStateConfig = Field(
+        default_factory=SimulationInitialStateConfig
+    )
+
+
 class Config(BaseModel):
     """Optical flow configuration."""
 
@@ -806,6 +1055,7 @@ class Config(BaseModel):
     of: MavLinkOFConfig = Field(default_factory=MavLinkOFConfig)
     rangefinder: RangefinderConfig = Field(default_factory=RangefinderConfig)
     csv_logs: CsvLogsConfig = Field(default_factory=CsvLogsConfig)
+    simulation: SimulationConfig = Field(default_factory=SimulationConfig)
 
 
 class OpticalFlowConfigManager(AsyncConfigManager):

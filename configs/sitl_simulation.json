@@ -1,0 +1,97 @@
+{
+  "simulation": {
+    "enabled": true,
+    "engine": "opencv",
+    "map": {
+      "texture_path": "",
+      "size_m": 50.0,
+      "tile_repeat": 20
+    },
+    "camera": {
+      "fov_deg": 60.0,
+      "width": 640,
+      "height": 480,
+      "fps": 60,
+      "near_clip": 0.1,
+      "far_clip": 1000.0,
+      "rotation_deg": 90
+    },
+    "sensors": {
+      "rangefinder_noise_cm": 2.0,
+      "rangefinder_delay_ms": 10.0,
+      "imu_accel_noise": 0.01,
+      "imu_gyro_noise": 0.001,
+      "imu_delay_ms": 5.0
+    },
+    "physics": {
+      "gravity": 9.81,
+      "physics_hz": 240,
+      "max_velocity_ms": 20.0,
+      "max_acceleration_ms2": 10.0
+    },
+    "sitl": {
+      "enabled": true,
+      "ardupilot_path": "",
+      "vehicle": "copter",
+      "frame": "quad",
+      "speedup": 1,
+      "instance": 0,
+      "mavlink_port_in": 14551,
+      "mavlink_port_out": 14550,
+      "extra_args": ""
+    },
+    "initial_state": {
+      "position_x_m": 0.0,
+      "position_y_m": 0.0,
+      "altitude_m": 5.0,
+      "yaw_deg": 0.0
+    }
+  },
+  "kernel": {
+    "video_output_enable": false,
+    "debugger_enable": false,
+    "eco_mode": true,
+    "quality": {
+      "enabled": false,
+      "static_value": 245
+    }
+  },
+  "fc": {
+    "name": "sitl",
+    "url": "tcp:127.0.0.1:5760",
+    "reconnect_enabled": true,
+    "reconnect_timeout_s": 5.0,
+    "reconnect_delay_s": 2.0
+  },
+  "of": {
+    "enabled": false,
+    "name": "of",
+    "device": ["/dev/null", 115200]
+  },
+  "rangefinder": {
+    "selector": {
+      "prefer_sensor_ids": [0],
+      "max_age_ms": 500,
+      "min_quality": 0
+    },
+    "lidar2000": {
+      "enabled": false
+    },
+    "mav_gpio": {
+      "enabled": false
+    },
+    "switcher": {
+      "enabled": false
+    },
+    "fusion": {
+      "enabled": false
+    }
+  },
+  "csv_logs": {
+    "enabled": true,
+    "root_dir": "/tmp",
+    "app_subdir": "gdc-sitl-logs",
+    "performance_metrics_enabled": true,
+    "flow_vectors_enabled": true
+  }
+}
