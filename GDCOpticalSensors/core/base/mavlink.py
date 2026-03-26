@@ -144,7 +144,7 @@ class MavLinkEntry:
             self._close_impl()
             self._conn = None
 
-    def open(self, timeout: float = 2.0):
+    def open(self, timeout: float = 5.0):
         """Open the connection to the drone.
 
         Args:

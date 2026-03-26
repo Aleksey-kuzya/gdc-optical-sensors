@@ -13,6 +13,9 @@ import numpy as np
 if "cv2" not in sys.modules:
     fake_cv2 = types.SimpleNamespace(
         GaussianBlur=lambda img, _k, _s: img,
+        addWeighted=lambda img1, a, img2, b, g: (
+            (a * img1 + b * img2 + g).clip(0, 255).astype(img1.dtype)
+        ),
         resize=lambda img, _dsize=None, **_kwargs: img,
         goodFeaturesToTrack=lambda *_args, **_kwargs: None,
         calcOpticalFlowPyrLK=lambda *_args, **_kwargs: (None, None, None),

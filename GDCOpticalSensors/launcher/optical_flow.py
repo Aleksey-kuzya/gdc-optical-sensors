@@ -143,6 +143,7 @@ def optical_flow_loop(
     height = config.video_input.height
     fps = config.video_input.dst_fps
     qcfg = config.quality
+    stab_cfg = getattr(config, "flow_stabilization", None)
 
     # Open optical flow with algorithm config
     of = OpticalFlow(config.algorithm)
@@ -171,6 +172,9 @@ def optical_flow_loop(
     comp_cfg = qcfg.composite_components
     prev_roll_vector: float | None = None
     prev_pitch_vector: float | None = None
+    dt_ema_s: float | None = None
+    roll_vector_ema: float | None = None
+    pitch_vector_ema: float | None = None
     last_quality_breakdown = {
         "quality": static_quality,
         "q_total": float(static_quality) / 255.0,
@@ -228,6 +232,34 @@ def optical_flow_loop(
             it = 0
             max_frame_gap_ms = 0.0
 
+    def _stabilize_dt(raw_dt_s: float) -> float:
+        nonlocal dt_ema_s
+        fallback_dt_s = 1.0 / float(fps) if float(fps) > 0.0 else 1.0 / 60.0
+
+        if stab_cfg is None or not bool(getattr(stab_cfg, "enabled", False)):
+            return raw_dt_s if raw_dt_s > 1e-6 else fallback_dt_s
+
+        if bool(getattr(stab_cfg, "use_fixed_dt", False)):
+            dt_s = float(getattr(stab_cfg, "fixed_dt_s", fallback_dt_s))
+        elif raw_dt_s > 1e-6:
+            alpha = float(
+                np.clip(getattr(stab_cfg, "dt_ema_alpha", 0.2), 0.0, 1.0)
+            )
+            if dt_ema_s is None:
+                dt_ema_s = float(raw_dt_s)
+            else:
+                dt_ema_s = (1.0 - alpha) * dt_ema_s + alpha * float(raw_dt_s)
+            dt_s = float(dt_ema_s)
+        else:
+            dt_s = float(dt_ema_s) if (dt_ema_s is not None) else fallback_dt_s
+
+        dt_min_s = float(getattr(stab_cfg, "dt_min_s", 1.0 / 200.0))
+        dt_max_s = float(getattr(stab_cfg, "dt_max_s", 1.0 / 15.0))
+        if dt_max_s >= dt_min_s > 0.0:
+            dt_s = float(np.clip(dt_s, dt_min_s, dt_max_s))
+
+        return dt_s if dt_s > 1e-6 else fallback_dt_s
+
     try:
         while not stop_event.is_set():
             frame = video_input.get_frame()
@@ -259,6 +291,11 @@ def optical_flow_loop(
                             logger.info("Optical flow suspended")
                             suspended = True
                             of.reset_state()
+                            dt_ema_s = None
+                            roll_vector_ema = None
+                            pitch_vector_ema = None
+                            prev_roll_vector = None
+                            prev_pitch_vector = None
                     elif command == CommandType.RESUME:
                         if suspended:
                             logger.info("Optical flow resumed")
@@ -322,6 +359,7 @@ def optical_flow_loop(
                                 flow_points=np.array([]),
                                 flow_vectors_x=np.array([]),
                                 flow_vectors_y=np.array([]),
+                                divergence=0.0,
                                 dt_s=0.0,
                                 quality=static_quality,
                                 mode="suspend",
@@ -371,6 +409,7 @@ def optical_flow_loop(
                 flow_vectors_y = np.array([])
 
             dt_s = float(_dt) if _dt is not None else 0.0
+            dt_for_rate_s = _stabilize_dt(dt_s)
 
             # Определяем режим и качество (для FC/логов/диагностики)
             features_count = (
@@ -417,15 +456,43 @@ def optical_flow_loop(
 
             # Масштабируем смещение в "скорость" через реальный dt, а не
             # конфиговый fps (fps оставляем как fallback на случай dt=0)
-            rate_hz = (1.0 / dt_s) if dt_s > 1e-6 else float(fps)
+            rate_hz = (
+                (1.0 / dt_for_rate_s) if dt_for_rate_s > 1e-6 else float(fps)
+            )
 
             roll_vector = of.get_roll_vector() * rate_hz / (width / 2)
             pitch_vector = of.get_pitch_vector() * rate_hz / (height / 2)
+            if stab_cfg is not None and bool(
+                getattr(stab_cfg, "enabled", False)
+            ):
+                flow_ema_alpha = float(
+                    np.clip(getattr(stab_cfg, "flow_ema_alpha", 0.2), 0.0, 1.0)
+                )
+                if roll_vector_ema is None:
+                    roll_vector_ema = float(roll_vector)
+                else:
+                    roll_vector_ema = (
+                        1.0 - flow_ema_alpha
+                    ) * roll_vector_ema + (flow_ema_alpha * float(roll_vector))
+
+                if pitch_vector_ema is None:
+                    pitch_vector_ema = float(pitch_vector)
+                else:
+                    pitch_vector_ema = (
+                        1.0 - flow_ema_alpha
+                    ) * pitch_vector_ema + (
+                        flow_ema_alpha * float(pitch_vector)
+                    )
+                roll_vector = float(roll_vector_ema)
+                pitch_vector = float(pitch_vector_ema)
 
             # defaults for quality breakdown (for logging in metrics)
             q_track = 0.0
             inlier_ratio = 0.0
+            consistency_score_raw = 0.0
             consistency_score = 0.0
+            consistency_observability = 1.0
+            min_consistency_eff = float(qcfg.composite_gates.min_consistency)
             coverage_ratio = 0.0
             q_temporal = 1.0
             tracked_count = features_count
@@ -444,11 +511,58 @@ def optical_flow_loop(
                     if comp_cfg.inlier
                     else 1.0
                 )
-                consistency_score = (
+                consistency_score_raw = (
                     float(track_stats.get("consistency_score", 0.0))
                     if comp_cfg.consistency
                     else 1.0
                 )
+                consistency_score = consistency_score_raw
+                if comp_cfg.consistency:
+                    obs_cfg = getattr(
+                        qcfg, "composite_consistency_observability", None
+                    )
+                    if obs_cfg is not None and bool(
+                        getattr(obs_cfg, "enabled", True)
+                    ):
+                        flow_mean_abs = float(
+                            track_stats.get("flow_mean_abs", 0.0)
+                        )
+                        mean_abs_low = float(
+                            getattr(obs_cfg, "mean_abs_low", 0.10)
+                        )
+                        mean_abs_high = float(
+                            getattr(obs_cfg, "mean_abs_high", 0.70)
+                        )
+                        if mean_abs_high > mean_abs_low:
+                            consistency_observability = float(
+                                np.clip(
+                                    (flow_mean_abs - mean_abs_low)
+                                    / (mean_abs_high - mean_abs_low),
+                                    0.0,
+                                    1.0,
+                                )
+                            )
+                        else:
+                            consistency_observability = (
+                                1.0 if flow_mean_abs >= mean_abs_high else 0.0
+                            )
+                        # При малом наблюдаемом движении q_consistency
+                        # плавно ослабляется к нейтральному значению 1.0.
+                        consistency_score = (
+                            consistency_observability * consistency_score_raw
+                            + (1.0 - consistency_observability)
+                        )
+                        if bool(
+                            getattr(
+                                obs_cfg,
+                                "scale_gate_min_consistency",
+                                True,
+                            )
+                        ):
+                            min_consistency_eff = float(
+                                consistency_observability
+                                * float(qcfg.composite_gates.min_consistency)
+                            )
                 coverage_ratio = (
                     compute_coverage_ratio(
                         flow_points,
@@ -484,7 +598,7 @@ def optical_flow_loop(
                         curr_flow_y=pitch_vector,
                         prev_flow_x=prev_roll_vector,
                         prev_flow_y=prev_pitch_vector,
-                        dt_s=dt_s,
+                        dt_s=dt_for_rate_s,
                         jerk_ref=float(qcfg.composite_temporal.jerk_ref),
                     )
                 )
@@ -534,7 +648,7 @@ def optical_flow_loop(
                 gate_inlier = inlier_ratio if comp_cfg.inlier else 1.0
                 gate_coverage = coverage_ratio if comp_cfg.coverage else 1.0
                 gate_consistency = (
-                    consistency_score if comp_cfg.consistency else 1.0
+                    consistency_score_raw if comp_cfg.consistency else 1.0
                 )
                 gate_features_count = (
                     tracked_count
@@ -552,6 +666,9 @@ def optical_flow_loop(
                     consistency=gate_consistency,
                     features_count=gate_features_count,
                     gates=qcfg.composite_gates,
+                    consistency_min_override=(
+                        min_consistency_eff if comp_cfg.consistency else None
+                    ),
                 )
                 quality = int(round(255.0 * q_total))
             elif qcfg.enabled:
@@ -670,6 +787,7 @@ def optical_flow_loop(
                         flow_points=flow_points,
                         flow_vectors_x=flow_vectors_x,
                         flow_vectors_y=flow_vectors_y,
+                        divergence=divergence,
                         dt_s=dt_s,
                         quality=quality,
                         mode=mode,

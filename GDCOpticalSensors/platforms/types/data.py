@@ -41,6 +41,7 @@ class OpticalFlowStreamData:
     flow_points: np.ndarray
     flow_vectors_x: np.ndarray
     flow_vectors_y: np.ndarray
+    divergence: float = 0.0
     dt_s: float = 0.0
     quality: int = 0
     mode: str = "unknown"

@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from GDCOpticalSensors.core.logger import get_logger
+from GDCOpticalSensors.kernel.quality import compute_coverage_ratio
 
 
 class TrackingState(Enum):
@@ -138,6 +139,30 @@ class FeatureTracker:
         self._current_tile: int = 0
         self._total_tiles: int = self._tile_grid[0] * self._tile_grid[1]
         self._image_shape: Optional[Tuple[int, int]] = None
+        self._spread_topup_enabled: bool = bool(
+            getattr(feature_tracking_config, "topup_spread_enabled", True)
+        )
+        self._min_coverage_ratio: float = float(
+            getattr(feature_tracking_config, "topup_min_coverage_ratio", 0.40)
+        )
+        self._coverage_grid: Tuple[int, int] = tuple(
+            getattr(feature_tracking_config, "topup_coverage_grid", (6, 8))
+        )
+        self._coverage_max_add: int = int(
+            getattr(feature_tracking_config, "topup_coverage_max_add", 24)
+        )
+        self._radius_prune_enabled: bool = bool(
+            getattr(feature_tracking_config, "radius_prune_enabled", True)
+        )
+        self._radius_prune_px: float = float(
+            getattr(feature_tracking_config, "radius_prune_radius_px", 14)
+        )
+        self._radius_prune_max_per_frame: int = int(
+            getattr(feature_tracking_config, "radius_prune_max_per_frame", 12)
+        )
+        self._radius_prune_min_keep: int = int(
+            getattr(feature_tracking_config, "radius_prune_min_keep", 30)
+        )
 
         # Build adaptive feature parameter sets
         self.base_feature_params = dict(
@@ -339,9 +364,15 @@ class FeatureTracker:
             "tracked_after_update_count": 0,
             "topup_budget_limited": 0,
             "tracking_state": self._tracking_state.value,
+            "coverage_ratio_x1000": 0,
+            "topup_low_coverage_triggered": 0,
+            "radius_pruned_count": 0,
         }
         if len(good_new) > 0:
             self.tracked_features = good_new.reshape(-1, 1, 2)
+            self._image_shape = prev_image.shape[:2]
+            pruned_count = self._prune_dense_features()
+            stats["radius_pruned_count"] = int(pruned_count)
             stats["tracked_after_lk_count"] = int(len(good_new))
             self.logger.debug(
                 f"Updated tracked features: {len(good_new)} features"
@@ -352,17 +383,43 @@ class FeatureTracker:
             self._update_tracking_state(len(good_new), lk_valid_count)
             stats["tracking_state"] = self._tracking_state.value
 
+            coverage_ratio = self._compute_feature_coverage_ratio(
+                self.tracked_features
+            )
+            stats["coverage_ratio_x1000"] = int(round(coverage_ratio * 1000.0))
+            low_coverage = (
+                self._spread_topup_enabled
+                and coverage_ratio < self._min_coverage_ratio
+            )
+            if low_coverage:
+                stats["topup_low_coverage_triggered"] = 1
+
             # Feature top-up: add new features if count is below threshold
-            if (
-                self.feature_tracking_config.topup_enabled
-                and len(self.tracked_features)
+            need_by_count = (
+                self.feature_tracking_config.topup_target_count
+                - len(self.tracked_features)
+            )
+            if low_coverage:
+                coverage_deficit = (
+                    self._min_coverage_ratio - coverage_ratio
+                ) / max(self._min_coverage_ratio, 1e-6)
+                need_by_coverage = int(
+                    round(
+                        self._coverage_max_add
+                        * float(np.clip(coverage_deficit, 0.0, 1.0))
+                    )
+                )
+            else:
+                need_by_coverage = 0
+
+            need = max(0, int(need_by_count), int(need_by_coverage))
+            if self.feature_tracking_config.topup_enabled and (
+                len(self.tracked_features)
                 < self.feature_tracking_config.topup_min_count
+                or need_by_coverage > 0
             ):
                 stats["topup_requested"] = 1
-                need = self.feature_tracking_config.topup_target_count - len(
-                    self.tracked_features
-                )
-                stats["topup_need_count"] = int(max(0, need))
+                stats["topup_need_count"] = int(need)
 
                 adaptive_limit = self._compute_adaptive_topup_limit()
                 state_limit = self.get_state_adjusted_topup_limit()
@@ -404,6 +461,78 @@ class FeatureTracker:
                 len(self.tracked_features)
             )
         return stats
+
+    def _compute_feature_coverage_ratio(self, points: np.ndarray) -> float:
+        """Estimate current spatial spread of tracked points."""
+        if self._image_shape is None:
+            return 0.0
+        h, w = self._image_shape
+        rows = max(1, int(self._coverage_grid[0]))
+        cols = max(1, int(self._coverage_grid[1]))
+        return float(
+            compute_coverage_ratio(
+                points,
+                width=int(w),
+                height=int(h),
+                grid_rows=rows,
+                grid_cols=cols,
+            )
+        )
+
+    def _prune_dense_features(self) -> int:
+        """Prune points that have nearby neighbors within fixed radius."""
+        if not self._radius_prune_enabled or self.tracked_features is None:
+            return 0
+
+        count = len(self.tracked_features)
+        radius_px = float(self._radius_prune_px)
+        if count <= 1 or radius_px <= 0.0:
+            return 0
+
+        min_keep = max(
+            1,
+            min(
+                int(self.feature_tracking_config.topup_target_count),
+                int(self._radius_prune_min_keep),
+            ),
+        )
+        if count <= min_keep:
+            return 0
+
+        can_remove = max(0, count - min_keep)
+        remove_cap = min(can_remove, int(self._radius_prune_max_per_frame))
+        if remove_cap <= 0:
+            return 0
+
+        pts = self.tracked_features.reshape(-1, 2).astype(
+            np.float32, copy=False
+        )
+        active = np.ones(count, dtype=bool)
+        removed = 0
+        radius2 = radius_px * radius_px
+
+        while removed < remove_cap:
+            idx = np.flatnonzero(active)
+            if len(idx) <= min_keep:
+                break
+
+            current_pts = pts[idx]
+            diff = current_pts[:, None, :] - current_pts[None, :, :]
+            dist2 = np.sum(diff * diff, axis=2)
+            neighbors = (dist2 <= radius2) & (dist2 > 0.0)
+            neighbor_count = neighbors.sum(axis=1)
+            max_neighbors = int(np.max(neighbor_count))
+            if max_neighbors <= 0:
+                break
+
+            local_remove_idx = int(np.argmax(neighbor_count))
+            remove_idx = int(idx[local_remove_idx])
+            active[remove_idx] = False
+            removed += 1
+
+        if removed > 0:
+            self.tracked_features = self.tracked_features[active]
+        return int(removed)
 
     def record_failure(self):
         """Record a tracking failure."""
@@ -777,6 +906,7 @@ class OpticalFlow:
         if self.config.rev_flow_enabled:
             valid_indices = st.ravel() == 1
             if np.sum(valid_indices) > 0:
+                valid_idx = np.flatnonzero(valid_indices)
                 valid_corners1 = corners1[valid_indices]
                 valid_corners0 = ctx.corners0[valid_indices]
 
@@ -806,7 +936,14 @@ class OpticalFlow:
                     )
                 )
 
-                st[valid_indices][:min_length] = new_status.reshape(-1, 1)
+                # NOTE: boolean-indexed slices return copies in numpy.
+                # Update status via flat indices to apply reverse-flow gating.
+                if min_length > 0:
+                    st_flat = st.ravel()
+                    dst_idx = valid_idx[:min_length]
+                    st_flat[dst_idx] = new_status[:min_length].astype(
+                        st_flat.dtype
+                    )
 
         ctx.corners1 = corners1
         ctx.st = st
@@ -916,7 +1053,10 @@ class OpticalFlow:
             feature_params = self.feature_tracker.get_adaptive_params()
             lk_valid = self._last_kernel_timings.get("lk_valid_count", 0)
             update_stats = self.feature_tracker.update_after_lk(
-                ctx.good_new, self.prev_image, feature_params, lk_valid
+                ctx.good_new,
+                self.prev_image,
+                feature_params,
+                lk_valid,
             )
             self._last_kernel_timings.update(update_stats)
             self._last_kernel_timings["post_lk_update_end_ns"] = time.time_ns()

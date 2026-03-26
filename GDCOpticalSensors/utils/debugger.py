@@ -27,6 +27,7 @@ def draw_optical_flow_vectors(
     frame,
     roll_vector,
     pitch_vector,
+    divergence,
     width,
     height,
     flow_points=None,
@@ -106,6 +107,28 @@ def draw_optical_flow_vectors(
                         1,  # Thin line
                         tipLength=0.2,
                     )
+
+    # Numeric HUD for quick visual debugging in stream/simulator.
+    cv2.putText(
+        bgr_frame,
+        f"Shift vec: [{roll_vector:+.4f}, {pitch_vector:+.4f}]",
+        (16, 28),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        bgr_frame,
+        f"Divergence: {divergence:+.4f}",
+        (16, 54),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
 
     if output_format.upper() == "BGR":
         return bgr_frame
@@ -261,6 +284,7 @@ class Sib5xVideoStream:
                         data.frame,
                         data.roll_vector,
                         data.pitch_vector,
+                        data.divergence,
                         width,
                         height,
                         data.flow_points,

@@ -1,5 +1,6 @@
 .lh
 .venv
+.venv-gst/
 .vscode
 
 dist

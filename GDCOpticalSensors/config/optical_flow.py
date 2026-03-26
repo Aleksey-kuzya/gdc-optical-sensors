@@ -147,7 +147,7 @@ class CompositeQualityWeightsConfig(BaseModel):
     """Веса компонентов составного quality (геометрическое среднее)."""
 
     illum: float = Field(
-        default=0.8,
+        default=1.0,
         ge=0.0,
         description=(
             "Вес компонента q_illum (освещённость/клиппинг). "
@@ -155,7 +155,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     track: float = Field(
-        default=1.2,
+        default=1.5,
         ge=0.0,
         description=(
             "Вес компонента q_track = tracked_features / target_features. "
@@ -164,7 +164,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     inlier: float = Field(
-        default=1.6,
+        default=2.0,
         ge=0.0,
         description=(
             "Вес компонента q_inlier = inlier_count / flow_vectors_count "
@@ -174,7 +174,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     consistency: float = Field(
-        default=1.6,
+        default=2.0,
         ge=0.0,
         description=(
             "Вес компонента q_consistency (согласованность векторов потока). "
@@ -183,7 +183,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     coverage: float = Field(
-        default=1.0,
+        default=1.25,
         ge=0.0,
         description=(
             "Вес компонента "
@@ -193,7 +193,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     temporal: float = Field(
-        default=1.8,
+        default=2.25,
         ge=0.0,
         description=(
             "Вес компонента q_temporal (штраф за рывок |Δflow|/dt). "
@@ -264,6 +264,41 @@ class CompositeQualityTemporalConfig(BaseModel):
         ge=0.1,
         description=(
             "Опорное значение |Δflow|/dt. Выше — q_temporal стремится к 0."
+        ),
+    )
+
+
+class CompositeQualityConsistencyObservabilityConfig(BaseModel):
+    """Параметры валидности q_consistency при малом движении."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить оценку наблюдаемости движения для q_consistency. "
+            "При малом |v_mean| компонент плавно ослабляется к нейтральному 1.0."
+        ),
+    )
+    mean_abs_low: float = Field(
+        default=0.10,
+        ge=0.0,
+        description=(
+            "Нижний порог |v_mean| (px/frame): ниже него observability=0 "
+            "и q_consistency становится нейтральным."
+        ),
+    )
+    mean_abs_high: float = Field(
+        default=0.70,
+        ge=0.0,
+        description=(
+            "Верхний порог |v_mean| (px/frame): выше него observability=1 "
+            "и q_consistency используется в полном объеме."
+        ),
+    )
+    scale_gate_min_consistency: bool = Field(
+        default=True,
+        description=(
+            "Плавно масштабировать порог min_consistency как "
+            "min_consistency_eff = observability * min_consistency."
         ),
     )
 
@@ -375,6 +410,9 @@ class QualityConfig(BaseModel):
     composite_temporal: CompositeQualityTemporalConfig = Field(
         default_factory=CompositeQualityTemporalConfig
     )
+    composite_consistency_observability: (
+        CompositeQualityConsistencyObservabilityConfig
+    ) = Field(default_factory=CompositeQualityConsistencyObservabilityConfig)
     composite_gates: CompositeQualityGatesConfig = Field(
         default_factory=CompositeQualityGatesConfig
     )
@@ -491,6 +529,63 @@ class FeatureTrackingConfig(BaseModel):
             "4x4 = 16 tiles, full coverage every 16 frames at 60 FPS."
         ),
     )
+    topup_spread_enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable top-up trigger by spatial coverage degradation, "
+            "not only by absolute feature count."
+        ),
+    )
+    topup_min_coverage_ratio: float = Field(
+        default=0.40,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum occupied grid-cell ratio for tracked features. "
+            "If lower, top-up is triggered even when feature count is enough."
+        ),
+    )
+    topup_coverage_grid: Tuple[int, int] = Field(
+        default=(6, 8),
+        description=(
+            "Grid size (rows, cols) used to estimate feature spatial coverage "
+            "for top-up-by-spread."
+        ),
+    )
+    topup_coverage_max_add: int = Field(
+        default=24,
+        ge=1,
+        description=(
+            "Maximum extra points requested by coverage-based top-up "
+            "per frame."
+        ),
+    )
+    radius_prune_enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable pruning of dense feature clusters by pixel radius."
+        ),
+    )
+    radius_prune_radius_px: int = Field(
+        default=14,
+        ge=1,
+        description=(
+            "If another feature is within this radius, one of dense points "
+            "can be pruned."
+        ),
+    )
+    radius_prune_max_per_frame: int = Field(
+        default=12,
+        ge=1,
+        description=("Maximum number of dense features removed per frame."),
+    )
+    radius_prune_min_keep: int = Field(
+        default=30,
+        ge=1,
+        description=(
+            "Minimum number of tracked features to keep after radius pruning."
+        ),
+    )
 
 
 class FallbackConfig(BaseModel):
@@ -540,6 +635,64 @@ class OpticalFlowAlgorithmConfig(BaseModel):
     fallback: FallbackConfig = Field(default_factory=FallbackConfig)
 
 
+class FlowOutputStabilizationConfig(BaseModel):
+    """Стабилизация выходных векторов оптического потока."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить стабилизацию расчёта скорости (dt) и EMA-сглаживание "
+            "выходных roll/pitch векторов."
+        ),
+    )
+    use_fixed_dt: bool = Field(
+        default=False,
+        description=(
+            "Использовать фиксированный dt вместо измеренного по "
+            "времени кадра. Полезно в симуляторе для устранения джиттера 1/dt."
+        ),
+    )
+    fixed_dt_s: float = Field(
+        default=1.0 / 60.0,
+        ge=1e-4,
+        description=(
+            "Фиксированный dt в секундах (если use_fixed_dt=true). "
+            "Например для 60 FPS: 1/60."
+        ),
+    )
+    dt_ema_alpha: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Коэффициент EMA для dt (используется, когда use_fixed_dt=false)."
+        ),
+    )
+    dt_min_s: float = Field(
+        default=1.0 / 200.0,
+        ge=1e-4,
+        description=(
+            "Нижний предел dt после стабилизации. Ограничивает всплески 1/dt."
+        ),
+    )
+    dt_max_s: float = Field(
+        default=1.0 / 15.0,
+        ge=1e-4,
+        description=(
+            "Верхний предел dt после стабилизации. Ограничивает провалы 1/dt."
+        ),
+    )
+    flow_ema_alpha: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Коэффициент EMA для финальных roll/pitch векторов "
+            "перед отправкой."
+        ),
+    )
+
+
 class OpticalFlowKernelConfig(BaseModel):
     """Optical flow kernel configuration."""
 
@@ -562,6 +715,9 @@ class OpticalFlowKernelConfig(BaseModel):
     quality: QualityConfig = Field(default_factory=QualityConfig)
     algorithm: OpticalFlowAlgorithmConfig = Field(
         default_factory=OpticalFlowAlgorithmConfig
+    )
+    flow_stabilization: FlowOutputStabilizationConfig = Field(
+        default_factory=FlowOutputStabilizationConfig
     )
 
 
@@ -820,6 +976,39 @@ class SimulationMapConfig(BaseModel):
         description=(
             "Количество повторений текстуры по каждой оси. "
             "Увеличивает детализацию для оптического потока."
+        ),
+    )
+    grid_enabled: bool = Field(
+        default=True,
+        description="Включить отрисовку метровой сетки с координатами.",
+    )
+    meters_per_grid_line: Optional[float] = Field(
+        default=None,
+        description=(
+            "Шаг сетки в метрах. Если None, вычисляется автоматически "
+            "как size_m / (tile_repeat * 4)."
+        ),
+    )
+    grid_pattern_strength: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Интенсивность шахматного паттерна (0=без паттерна, 1=максимум)."
+        ),
+    )
+    noise_enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить процедурный шум текстуры для добавления "
+            "деталей поверхности."
+        ),
+    )
+    grid_coordinates_enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить отрисовку координат в центре каждого "
+            "квадрата сетки (формат: x; y)."
         ),
     )
 

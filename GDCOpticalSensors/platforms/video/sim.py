@@ -151,15 +151,37 @@ class TextureGenerator:
         size: int = 2048,
         scale: float = 0.1,
     ) -> np.ndarray:
-        """Create a procedural noise texture for optical flow."""
+        """Create a high-quality procedural noise texture for optical flow.
+
+        Uses multi-scale Perlin-like noise (Gaussian blur layers) for better
+        texture detail and natural appearance.
+        """
         texture = np.zeros((size, size, 3), dtype=np.uint8)
+
+        # Create base noise
+        base_noise = np.random.randint(0, 256, (size, size), dtype=np.uint8)
+
+        if _cv2_has("GaussianBlur"):
+            # Multi-layer noise: coarse + fine details
+            sigma = max(1.0, size * scale)
+            coarse = cv2.GaussianBlur(base_noise, (0, 0), sigma)
+            fine = cv2.GaussianBlur(base_noise, (0, 0), sigma / 2)
+
+            # Blend coarse and fine for detail
+            blurred = cv2.addWeighted(coarse, 0.6, fine, 0.4, 0)
+        else:
+            blurred = base_noise
+
+        # Apply to all channels with slight variation
         for c in range(3):
-            noise = np.random.randint(0, 256, (size, size), dtype=np.uint8)
-            if _cv2_has("GaussianBlur"):
-                blurred = cv2.GaussianBlur(noise, (0, 0), size * scale)
-            else:
-                blurred = noise
-            texture[:, :, c] = blurred
+            # Add random variation per channel for more natural look
+            channel_noise = np.random.randint(
+                0, 64, (size, size), dtype=np.int16
+            )
+            texture[:, :, c] = np.clip(
+                blurred.astype(np.int16) + channel_noise, 0, 255
+            ).astype(np.uint8)
+
         return texture
 
     @staticmethod
@@ -197,6 +219,177 @@ class TextureGenerator:
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.5,
                         (0, 0, 0),
+                        1,
+                    )
+
+        return texture
+
+    @staticmethod
+    def create_meter_grid_pattern(
+        size: int = 2048,
+        meters_per_cell: float = 1.0,
+        map_size_m: float = 100.0,
+        pattern_strength: float = 0.3,
+        draw_coordinates: bool = True,
+    ) -> np.ndarray:
+        """Create an infinite meter-based grid pattern with coordinate labels.
+
+        Args:
+            size: Texture size in pixels
+            meters_per_cell: Physical size of each grid cell in meters
+            map_size_m: Total map size in meters (for coordinate calculation)
+            pattern_strength: Strength of the checkerboard pattern (0.0-1.0)
+            draw_coordinates: Whether to draw coordinates in cell centers
+
+        Returns:
+            BGR texture with meter-based grid
+        """
+        texture = np.full((size, size, 3), 210, dtype=np.uint8)
+
+        # Calculate pixels per meter
+        pixels_per_meter = size / map_size_m
+        cell_size_px = int(meters_per_cell * pixels_per_meter)
+
+        # Ensure minimum cell size for visibility
+        if cell_size_px < 8:
+            cell_size_px = 8
+
+        # Create checkerboard pattern for visual texture
+        if pattern_strength > 0:
+            tiles_h = (size + cell_size_px - 1) // cell_size_px
+            tiles_w = (size + cell_size_px - 1) // cell_size_px
+            row_idx = np.arange(tiles_h)
+            col_idx = np.arange(tiles_w)
+            mask = (row_idx[:, None] + col_idx[None, :]) % 2 == 0
+
+            pattern_color_light = int(220 - 20 * pattern_strength)
+            pattern_color_dark = int(200 - 30 * pattern_strength)
+
+            for i in range(tiles_h):
+                for j in range(tiles_w):
+                    y_start = i * cell_size_px
+                    y_end = min((i + 1) * cell_size_px, size)
+                    x_start = j * cell_size_px
+                    x_end = min((j + 1) * cell_size_px, size)
+
+                    if y_end > y_start and x_end > x_start:
+                        color = (
+                            pattern_color_light
+                            if mask[i, j]
+                            else pattern_color_dark
+                        )
+                        texture[y_start:y_end, x_start:x_end] = color
+
+        # Draw grid lines and labels
+        half_map = map_size_m / 2.0
+
+        # First, draw all grid lines
+        for cell_idx in range((size + cell_size_px - 1) // cell_size_px + 1):
+            pos_px = cell_idx * cell_size_px
+
+            if pos_px < size:
+                # Draw grid lines (main lines darker)
+                line_color = (80, 80, 80)
+                if cell_idx % 2 == 0:
+                    line_width = 2
+                else:
+                    line_width = 1
+
+                if _cv2_has("line"):
+                    cv2.line(
+                        texture,
+                        (0, pos_px),
+                        (size - 1, pos_px),
+                        line_color,
+                        line_width,
+                    )
+                    cv2.line(
+                        texture,
+                        (pos_px, 0),
+                        (pos_px, size - 1),
+                        line_color,
+                        line_width,
+                    )
+                else:
+                    _draw_line_np(
+                        texture, (0, pos_px), (size - 1, pos_px), line_color
+                    )
+                    _draw_line_np(
+                        texture, (pos_px, 0), (pos_px, size - 1), line_color
+                    )
+
+                # Draw meter labels at 2-cell intervals for clarity
+                if cell_idx % 2 == 0:
+                    meter_value = int(cell_idx * meters_per_cell - half_map)
+                    label = f"{meter_value}m"
+
+                    if _cv2_has("putText", "FONT_HERSHEY_SIMPLEX"):
+                        # Y-axis label (left side)
+                        if pos_px < size - 20:
+                            cv2.putText(
+                                texture,
+                                label,
+                                (8, min(pos_px + 16, size - 4)),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.45,
+                                (40, 40, 40),
+                                1,
+                            )
+                        # X-axis label (top side)
+                        if pos_px < size - 40:
+                            cv2.putText(
+                                texture,
+                                label,
+                                (min(pos_px + 8, size - 40), 18),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.45,
+                                (40, 40, 40),
+                                1,
+                            )
+
+        # Draw coordinates in center of each cell (format: "x; y")
+        if draw_coordinates and _cv2_has("putText", "FONT_HERSHEY_SIMPLEX"):
+            cells_count = (size + cell_size_px - 1) // cell_size_px
+            for row_idx in range(cells_count):
+                for col_idx in range(cells_count):
+                    # Calculate center of cell
+                    center_x_px = col_idx * cell_size_px + cell_size_px // 2
+                    center_y_px = row_idx * cell_size_px + cell_size_px // 2
+
+                    # Skip if center is outside texture
+                    if center_x_px >= size or center_y_px >= size:
+                        continue
+
+                    # Calculate meter coordinates (relative to map center)
+                    x_m = int(col_idx * meters_per_cell - half_map)
+                    y_m = int(row_idx * meters_per_cell - half_map)
+
+                    coord_label = "{0}; {1}".format(x_m, y_m)
+
+                    # Determine text color based on background
+                    is_light = (row_idx + col_idx) % 2 == 0
+                    text_color = (60, 60, 60) if is_light else (140, 140, 140)
+
+                    # Get text size to center it properly
+                    text_size, _ = cv2.getTextSize(
+                        coord_label,
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.35,
+                        1,
+                    )
+                    text_width, text_height = text_size
+
+                    # Position text at cell center
+                    text_x = center_x_px - text_width // 2
+                    text_y = center_y_px + text_height // 2
+
+                    cv2.putText(
+                        texture,
+                        coord_label,
+                        (text_x, text_y),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.35,
+                        text_color,
                         1,
                     )
 
@@ -364,24 +557,108 @@ class OpenCVRenderer:
         if not self._use_cv2_perspective:
             return self._render_fallback(state, grayscale=False)
         matrix = self._compute_transform(state)
-        return cv2.warpPerspective(
+        frame = cv2.warpPerspective(
             self._texture,
             matrix,
             (self._output_width, self._output_height),
             borderMode=cv2.BORDER_REPLICATE,
         )
+        return self._add_drone_position_overlay(frame, state)
+
+    def _add_drone_position_overlay(
+        self, frame: np.ndarray, state: CameraState
+    ) -> np.ndarray:
+        """Add drone position info to top-right corner."""
+        if not _cv2_has("putText", "FONT_HERSHEY_SIMPLEX"):
+            return frame
+
+        # Display drone position in meters (relative to map center)
+        drone_x_m = int(round(state.x))
+        drone_y_m = int(round(state.y))
+
+        # Create overlay text in same format as grid coordinates
+        overlay_text = "[{0}; {1}]".format(drone_x_m, drone_y_m)
+
+        # Get text size
+        text_size, _ = cv2.getTextSize(
+            overlay_text,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.35,
+            1,
+        )
+        text_width, text_height = text_size
+
+        # Position in top-right corner with margin
+        margin = 10
+        text_x = self._output_width - text_width - margin
+        text_y = text_height + margin
+
+        # Add text in dark gray (same style as grid coordinates)
+        cv2.putText(
+            frame,
+            overlay_text,
+            (text_x, text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.35,
+            (60, 60, 60),
+            1,
+        )
+
+        return frame
 
     def render_grayscale(self, state: CameraState) -> np.ndarray:
         """Render a grayscale frame (avoids BGR->NV12->Gray roundtrip)."""
         if not self._use_cv2_perspective:
             return self._render_fallback(state, grayscale=True)
         matrix = self._compute_transform(state)
-        return cv2.warpPerspective(
+        frame = cv2.warpPerspective(
             self._texture_gray,
             matrix,
             (self._output_width, self._output_height),
             borderMode=cv2.BORDER_REPLICATE,
         )
+        return self._add_drone_position_overlay_gray(frame, state)
+
+    def _add_drone_position_overlay_gray(
+        self, frame: np.ndarray, state: CameraState
+    ) -> np.ndarray:
+        """Add drone position info to top-right corner of grayscale frame."""
+        if not _cv2_has("putText", "FONT_HERSHEY_SIMPLEX"):
+            return frame
+
+        # Display drone position in meters (relative to map center)
+        drone_x_m = int(round(state.x))
+        drone_y_m = int(round(state.y))
+
+        # Create overlay text in same format as grid coordinates
+        overlay_text = "[{0}; {1}]".format(drone_x_m, drone_y_m)
+
+        # Get text size
+        text_size, _ = cv2.getTextSize(
+            overlay_text,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.35,
+            1,
+        )
+        text_width, text_height = text_size
+
+        # Position in top-right corner with margin
+        margin = 10
+        text_x = self._output_width - text_width - margin
+        text_y = text_height + margin
+
+        # Add text in light gray (same style as grid coordinates)
+        cv2.putText(
+            frame,
+            overlay_text,
+            (text_x, text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.35,
+            (140, 140, 140),
+            1,
+        )
+
+        return frame
 
     def _render_fallback(
         self,
@@ -600,6 +877,11 @@ class SimVideoInput(VideoInputBase):
         physics_hz: int = 240,
         initial_altitude: float = 5.0,
         rotation_deg: int = 0,
+        grid_enabled: bool = True,
+        meters_per_grid_line: Optional[float] = None,
+        grid_pattern_strength: float = 0.2,
+        noise_enabled: bool = True,
+        grid_coordinates_enabled: bool = True,
         shared_state: Optional[SimulationState] = None,
     ):
         super().__init__(name="SimVideoInput")
@@ -615,6 +897,11 @@ class SimVideoInput(VideoInputBase):
         self._physics_hz = physics_hz
         self._initial_altitude = initial_altitude
         self._rotation_deg = rotation_deg
+        self._grid_enabled = grid_enabled
+        self._meters_per_grid_line = meters_per_grid_line
+        self._grid_pattern_strength = grid_pattern_strength
+        self._noise_enabled = noise_enabled
+        self._grid_coordinates_enabled = grid_coordinates_enabled
 
         self._state = shared_state or SimulationState()
         self._state.camera.altitude = initial_altitude
@@ -672,7 +959,8 @@ class SimVideoInput(VideoInputBase):
 
     def _load_or_create_texture(self) -> np.ndarray:
         """Load texture from file or create procedural texture."""
-        texture_size = 2048
+        # High-quality 4K texture for better detail (2x resolution)
+        texture_size = 4096
 
         if self._texture_path:
             try:
@@ -686,17 +974,57 @@ class SimVideoInput(VideoInputBase):
                     self._texture_path,
                 )
 
-        self.logger.info("Creating procedural grid texture with markers")
-        base = TextureGenerator.create_grid_with_markers(
+        if not self._grid_enabled:
+            self.logger.info(
+                "Creating procedural noise texture (grid disabled)"
+            )
+            return TextureGenerator.create_noise_texture(
+                size=texture_size, scale=0.005
+            )
+
+        self.logger.info(
+            "Creating high-quality procedural meter-based grid texture"
+        )
+        # Calculate meters per cell
+        if self._meters_per_grid_line is not None:
+            meters_per_cell = self._meters_per_grid_line
+        else:
+            meters_per_cell = max(
+                0.5, self._map_size_m / (self._tile_repeat * 4)
+            )
+
+        base = TextureGenerator.create_meter_grid_pattern(
             size=texture_size,
-            grid_size=texture_size // (self._tile_repeat * 4),
-            marker_spacing=texture_size // self._tile_repeat,
+            meters_per_cell=meters_per_cell,
+            map_size_m=self._map_size_m,
+            pattern_strength=self._grid_pattern_strength,
+            draw_coordinates=self._grid_coordinates_enabled,
         )
 
-        noise = TextureGenerator.create_noise_texture(
-            size=texture_size, scale=0.02
-        )
-        texture = _blend_weighted(base, 0.7, noise, 0.3, 0.0)
+        if self._noise_enabled:
+            # Create high-detail noise texture
+            noise = TextureGenerator.create_noise_texture(
+                size=texture_size, scale=0.005
+            )
+            # Increase noise contribution for better texture detail
+            texture = _blend_weighted(base, 0.6, noise, 0.4, 0.0)
+            self.logger.info(
+                "High-quality grid texture created: 4096x4096, %.2f "
+                "meters per cell, pattern_strength=%.1f, noise=enabled, "
+                "infinite tiling via BORDER_REPLICATE",
+                meters_per_cell,
+                self._grid_pattern_strength,
+            )
+        else:
+            texture = base
+            self.logger.info(
+                "High-quality grid texture created: 4096x4096, "
+                "%.2f meters per cell, pattern_strength=%.1f, "
+                "noise=disabled, infinite tiling via "
+                "BORDER_REPLICATE",
+                meters_per_cell,
+                self._grid_pattern_strength,
+            )
 
         return texture
 
@@ -823,4 +1151,11 @@ def create_sim_video_input_from_config(config) -> SimVideoInput:
         physics_hz=phys_cfg.physics_hz,
         initial_altitude=init_cfg.altitude_m,
         rotation_deg=int(getattr(cam_cfg, "rotation_deg", 0)),
+        grid_enabled=getattr(map_cfg, "grid_enabled", True),
+        meters_per_grid_line=getattr(map_cfg, "meters_per_grid_line", None),
+        grid_pattern_strength=getattr(map_cfg, "grid_pattern_strength", 0.2),
+        noise_enabled=getattr(map_cfg, "noise_enabled", True),
+        grid_coordinates_enabled=getattr(
+            map_cfg, "grid_coordinates_enabled", True
+        ),
     )

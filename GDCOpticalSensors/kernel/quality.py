@@ -177,6 +177,7 @@ def apply_quality_hard_gates(
     consistency: float,
     features_count: int,
     gates,
+    consistency_min_override: float | None = None,
 ) -> float:
     """
     Применяет hard-gates: при провале любого порога quality опускается в 0.
@@ -187,7 +188,12 @@ def apply_quality_hard_gates(
         return 0.0
     if coverage_ratio < float(gates.min_coverage_ratio):
         return 0.0
-    if consistency < float(gates.min_consistency):
+    min_consistency = (
+        float(gates.min_consistency)
+        if consistency_min_override is None
+        else float(consistency_min_override)
+    )
+    if consistency < min_consistency:
         return 0.0
     if int(gates.min_features_count) > 0 and features_count < int(
         gates.min_features_count

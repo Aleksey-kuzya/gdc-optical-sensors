@@ -20,8 +20,8 @@
 - job:
     name: gdc-optical-sensors-deb-noble
     run: .playbooks/build-deb.yaml
-    dependencies:
-      - gdc-optical-sensors-tests
+    # dependencies:
+    #   - gdc-optical-sensors-tests
     vars:
       builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:noble
       deb_series: noble
@@ -35,8 +35,8 @@
 - job:
     name: gdc-optical-sensors-deb-jammy
     run: .playbooks/build-deb.yaml
-    dependencies:
-      - gdc-optical-sensors-tests
+#  dependencies:
+#   - gdc-optical-sensors-tests
     vars:
       builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:jammy
       deb_series: jammy

@@ -322,7 +322,7 @@ class TestMavLinkEntryConnection:
 
         entry.open()
 
-        entry._wait_heartbeat_impl.assert_called_once_with(2.0)
+        entry._wait_heartbeat_impl.assert_called_once_with(5.0)
 
     def test_open_with_heartbeat_wait_timeout(self):
         """Test connection opening with heartbeat wait (timeout)."""

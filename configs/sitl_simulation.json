@@ -5,7 +5,12 @@
     "map": {
       "texture_path": "",
       "size_m": 50.0,
-      "tile_repeat": 20
+      "tile_repeat": 20,
+      "grid_enabled": true,
+      "meters_per_grid_line": null,
+      "grid_pattern_strength": 0.2,
+      "noise_enabled": false,
+      "grid_coordinates_enabled": false
     },
     "camera": {
       "fov_deg": 60.0,
@@ -51,6 +56,23 @@
     "video_output_enable": false,
     "debugger_enable": false,
     "eco_mode": true,
+    "algorithm": {
+      "outlier_threshold": 2.0,
+      "rev_flow_dist_threshold": 0.4,
+      "feature_detection": {
+        "quality_level": 0.06,
+        "min_distance": 18
+      }
+    },
+    "flow_stabilization": {
+      "enabled": true,
+      "use_fixed_dt": true,
+      "fixed_dt_s": 0.016666666666666666,
+      "dt_ema_alpha": 0.2,
+      "dt_min_s": 0.005,
+      "dt_max_s": 0.06666666666666667,
+      "flow_ema_alpha": 0.2
+    },
     "quality": {
       "enabled": false,
       "static_value": 245

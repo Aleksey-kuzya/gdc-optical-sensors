@@ -20,13 +20,17 @@ Examples:
 """
 
 import argparse
+import copy
+import difflib
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Optional
 
@@ -101,6 +105,26 @@ def get_default_sitl_config():
     }
 
 
+def load_base_sitl_config(config_path: Optional[str]) -> tuple[dict, str]:
+    """Load base SITL config from user path or project template.
+
+    Priority:
+    1) explicit --config path
+    2) configs/sitl_simulation.json (project template)
+    3) built-in defaults
+    """
+    if config_path and os.path.exists(config_path):
+        with open(config_path, "r", encoding="utf-8") as f:
+            return json.load(f), config_path
+
+    template_path = PROJECT_ROOT / "configs" / "sitl_simulation.json"
+    if template_path.exists():
+        with open(template_path, "r", encoding="utf-8") as f:
+            return json.load(f), str(template_path)
+
+    return get_default_sitl_config(), "built-in defaults"
+
+
 class SITLLauncher:
     """Manages SITL and OF service processes."""
 
@@ -122,6 +146,15 @@ class SITLLauncher:
         frame: str = "quad",
         speedup: int = 1,
         instance: int = 0,
+        print_config_diff: bool = False,
+        wind_spd: Optional[float] = None,
+        wind_dir: Optional[float] = None,
+        live_wind: bool = False,
+        wind_update_s: float = 5.0,
+        wind_spd_min: float = 0.5,
+        wind_spd_max: float = 8.0,
+        wind_spd_step: float = 0.8,
+        wind_dir_step_deg: float = 20.0,
     ):
         self.config_path = config_path
         self.ardupilot_path = ardupilot_path or self._find_ardupilot()
@@ -130,8 +163,14 @@ class SITLLauncher:
         self.rebuild = rebuild
         self.qgc = qgc
         self.qgc_port = qgc_port
-        self.sim_mav_port = sim_mav_port
         self.extra_mav_ports = extra_mav_ports or []
+        reserved_ports = set(self.extra_mav_ports)
+        if self.qgc:
+            reserved_ports.add(self.qgc_port)
+        self.sim_mav_port = self._ensure_available_sim_mav_port(
+            sim_mav_port,
+            reserved_ports=reserved_ports,
+        )
         self.video_window = video_window
         self.video_fps = video_fps
         self.of_log_file = of_log_file or str(
@@ -141,16 +180,68 @@ class SITLLauncher:
         self.frame = frame
         self.speedup = speedup
         self.instance = instance
+        self.print_config_diff = print_config_diff
+        self.wind_spd = wind_spd
+        self.wind_dir = wind_dir
+        self.live_wind = live_wind
+        self.wind_update_s = max(0.5, wind_update_s)
+        self.wind_spd_min = max(0.0, wind_spd_min)
+        self.wind_spd_max = max(self.wind_spd_min, wind_spd_max)
+        self.wind_spd_step = max(0.0, wind_spd_step)
+        self.wind_dir_step_deg = max(0.0, wind_dir_step_deg)
+        self.python_exec = self._select_python_executable()
 
         self.sitl_process: Optional[subprocess.Popen] = None
         self.of_process: Optional[subprocess.Popen] = None
         self.of_log_handle = None
         self.mav_forwarder_process: Optional[subprocess.Popen] = None
+        self._wind_thread: Optional[threading.Thread] = None
+        self._wind_stop_event = threading.Event()
         self.running = False
         self._stopping = False
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
+
+    def _select_python_executable(self) -> str:
+        """Pick Python executable suitable for OF service dependencies."""
+        if self._python_has_module(sys.executable, "pydantic"):
+            return sys.executable
+
+        venv_python = PROJECT_ROOT / ".venv" / "bin" / "python"
+        if venv_python.exists() and self._python_has_module(
+            str(venv_python), "pydantic"
+        ):
+            print(
+                "Current Python has no pydantic, "
+                f"switching to venv interpreter: {venv_python}"
+            )
+            return str(venv_python)
+
+        print(
+            "WARNING: pydantic not found for current Python and "
+            "project venv python is unavailable or incomplete. "
+            "OF service startup may fail."
+        )
+        return sys.executable
+
+    @staticmethod
+    def _python_has_module(python_exec: str, module_name: str) -> bool:
+        """Return True if given interpreter can import module."""
+        try:
+            result = subprocess.run(
+                [
+                    python_exec,
+                    "-c",
+                    f"import {module_name}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            return result.returncode == 0
+        except Exception:
+            return False
 
     def _find_ardupilot(self) -> str:
         """Find ArduPilot installation path."""
@@ -169,11 +260,173 @@ class SITLLauncher:
 
         return ""
 
+    @staticmethod
+    def _udp_port_available(port: int) -> bool:
+        """Check whether UDP port is free on localhost."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+        finally:
+            sock.close()
+
+    def _ensure_available_sim_mav_port(
+        self, requested_port: int, reserved_ports: set[int]
+    ) -> int:
+        """Pick first available UDP port for SimulationController input."""
+        if requested_port not in reserved_ports and self._udp_port_available(
+            requested_port
+        ):
+            return requested_port
+
+        for port in range(requested_port + 1, requested_port + 101):
+            if port in reserved_ports:
+                continue
+            if self._udp_port_available(port):
+                print(
+                    "WARNING: UDP port "
+                    "{0} is busy; using {1} for --sim-mav-port".format(
+                        requested_port,
+                        port,
+                    )
+                )
+                return port
+
+        raise RuntimeError(
+            "No free UDP port found for SimulationController "
+            f"in range {requested_port}..{requested_port + 100}"
+        )
+
     def _signal_handler(self, signum, frame):
         """Handle termination signals."""
         print(f"\nReceived signal {signum}, shutting down...")
         self.running = False
         self.stop()
+
+    @staticmethod
+    def _list_pids_by_pattern(pattern: str) -> list[int]:
+        """Return process IDs for commands matching pattern."""
+        try:
+            result = subprocess.run(
+                ["pgrep", "-f", pattern],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except Exception:
+            return []
+        if result.returncode not in (0, 1):
+            return []
+        pids: list[int] = []
+        for raw in result.stdout.splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                pid = int(raw)
+            except ValueError:
+                continue
+            if pid != os.getpid():
+                pids.append(pid)
+        return pids
+
+    @staticmethod
+    def _terminate_pids(pids: list[int], grace_s: float = 2.0):
+        """Terminate process list gracefully, then force kill if needed."""
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+
+        deadline = time.monotonic() + grace_s
+        while time.monotonic() < deadline:
+            alive = False
+            for pid in pids:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                    break
+                except ProcessLookupError:
+                    continue
+                except Exception:
+                    continue
+            if not alive:
+                return
+            time.sleep(0.1)
+
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+
+    def _cleanup_stale_of_processes(self):
+        """Kill stale OF/mav forwarder leftovers from previous runs."""
+        patterns = [
+            "GDCOpticalSensors.launcher.optical_flow_sitl",
+            str(PROJECT_ROOT / "scripts" / "mav_udp_forwarder.py"),
+        ]
+        all_pids: list[int] = []
+        for pattern in patterns:
+            all_pids.extend(self._list_pids_by_pattern(pattern))
+        unique_pids = sorted(set(all_pids))
+        if unique_pids:
+            joined = ", ".join(str(pid) for pid in unique_pids)
+            print(f"Cleaning stale OF-related processes: {joined}")
+            self._terminate_pids(unique_pids, grace_s=2.0)
+
+    def _cleanup_stale_sitl_tcp_clients(self):
+        """Kill stale TCP clients connected to SITL port."""
+        sitl_port = 5760 + self.instance
+        try:
+            result = subprocess.run(
+                [
+                    "lsof",
+                    "-nP",
+                    f"-iTCP:{sitl_port}",
+                    "-sTCP:ESTABLISHED",
+                    "-t",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except Exception:
+            return
+
+        if result.returncode not in (0, 1):
+            return
+
+        stale_pids: list[int] = []
+        for raw in result.stdout.splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                pid = int(raw)
+            except ValueError:
+                continue
+            if pid in (
+                os.getpid(),
+                self.sitl_process.pid if self.sitl_process else -1,
+            ):
+                continue
+            stale_pids.append(pid)
+
+        stale_pids = sorted(set(stale_pids))
+        if stale_pids:
+            joined = ", ".join(str(pid) for pid in stale_pids)
+            print(f"Cleaning stale SITL TCP clients: {joined}")
+            self._terminate_pids(stale_pids, grace_s=1.5)
 
     def _prepare_config(self) -> str:
         """Prepare configuration file for simulation mode."""
@@ -182,12 +435,9 @@ class SITLLauncher:
         config_dir.mkdir(exist_ok=True)
         temp_config_path = str(config_dir / "sitl_generated.json")
 
-        if self.config_path and os.path.exists(self.config_path):
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                config = json.load(f)
-            print(f"Using config as base: {self.config_path}")
-        else:
-            config = get_default_sitl_config()
+        config, base_label = load_base_sitl_config(self.config_path)
+        print(f"Using config as base: {base_label}")
+        base_config_snapshot = copy.deepcopy(config)
 
         if self.ardupilot_path:
             config["simulation"]["sitl"][
@@ -211,8 +461,37 @@ class SITLLauncher:
         with open(temp_config_path, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2)
 
+        if self.print_config_diff:
+            self._print_config_diff(base_config_snapshot, config)
+
         print(f"Generated config: {temp_config_path}")
         return temp_config_path
+
+    def _print_config_diff(self, base_config: dict, generated_config: dict):
+        """Print unified diff between base and generated config."""
+        base_text = json.dumps(
+            base_config, indent=2, sort_keys=True, ensure_ascii=False
+        ).splitlines()
+        generated_text = json.dumps(
+            generated_config, indent=2, sort_keys=True, ensure_ascii=False
+        ).splitlines()
+
+        diff_lines = list(
+            difflib.unified_diff(
+                base_text,
+                generated_text,
+                fromfile="base_config",
+                tofile="generated_config",
+                lineterm="",
+            )
+        )
+        if diff_lines:
+            print("\nConfig diff (base -> generated):")
+            for line in diff_lines:
+                print(line)
+            print()
+        else:
+            print("\nConfig diff: no changes\n")
 
     def start_sitl(self) -> bool:
         """Start ArduPilot SITL."""
@@ -238,7 +517,7 @@ class SITLLauncher:
         # SITL without MAVProxy listens on TCP port 5760
         # Our OF service connects to tcp:127.0.0.1:5760
         cmd = [
-            sys.executable,
+            self.python_exec,
             sim_vehicle,
             "-v",
             self.vehicle,
@@ -386,13 +665,112 @@ class SITLLauncher:
                 except Exception:
                     pass
 
+    def _send_param(self, conn, name: str, value: float):
+        """Send MAVLink PARAM_SET command."""
+        from pymavlink import mavutil
+
+        conn.mav.param_set_send(
+            conn.target_system,
+            conn.target_component,
+            name.encode("utf-8"),
+            float(value),
+            mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+        )
+
+    def _set_wind_once(self, wind_spd: float, wind_dir: float) -> bool:
+        """Set wind parameters once via MAVLink PARAM_SET."""
+        endpoint = "tcp:127.0.0.1:{0}".format(5760 + self.instance)
+        try:
+            from pymavlink import mavutil
+        except Exception as e:
+            print(
+                f"WARNING: pymavlink unavailable, cannot set wind params: {e}"
+            )
+            return False
+
+        conn = None
+        try:
+            conn = mavutil.mavlink_connection(endpoint, autoreconnect=False)
+            heartbeat = conn.wait_heartbeat(timeout=10)
+            if heartbeat is None:
+                print("WARNING: no heartbeat while applying wind parameters")
+                return False
+            self._send_param(conn, "SIM_WIND_SPD", wind_spd)
+            self._send_param(conn, "SIM_WIND_DIR", wind_dir % 360.0)
+            # Give SITL a short moment to process both PARAM_SET packets.
+            time.sleep(0.1)
+            print(
+                "Applied wind params: "
+                f"SIM_WIND_SPD={wind_spd: .2f}, "
+                f"SIM_WIND_DIR={wind_dir % 360.0: .1f}"
+            )
+            return True
+        except Exception as e:
+            print(f"WARNING: failed to set wind params: {e}")
+            return False
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _wind_worker(self):
+        """Continuously update wind speed/direction for realistic variation."""
+        speed = (
+            self.wind_spd
+            if self.wind_spd is not None
+            else (self.wind_spd_min + self.wind_spd_max) * 0.5
+        )
+        speed = max(self.wind_spd_min, min(self.wind_spd_max, speed))
+        direction = (
+            self.wind_dir if self.wind_dir is not None else 0.0
+        ) % 360.0
+        print(f"Live wind enabled: update every {self.wind_update_s: .1f}s")
+        while not self._wind_stop_event.is_set():
+            if not self._set_wind_once(speed, direction):
+                if self._wind_stop_event.wait(2.0):
+                    break
+            else:
+                print(
+                    f"Live wind: SIM_WIND_SPD={speed: .2f}, "
+                    f"SIM_WIND_DIR={direction: .1f}"
+                )
+
+            if self._wind_stop_event.wait(self.wind_update_s):
+                break
+
+            speed += random.uniform(-self.wind_spd_step, self.wind_spd_step)
+            speed = max(self.wind_spd_min, min(self.wind_spd_max, speed))
+            direction = (
+                direction
+                + random.uniform(
+                    -self.wind_dir_step_deg,
+                    self.wind_dir_step_deg,
+                )
+            ) % 360.0
+
+    def _start_wind_controller(self) -> bool:
+        """Launch live wind controller."""
+        if not self.live_wind:
+            return True
+
+        self._wind_stop_event.clear()
+        self._wind_thread = threading.Thread(
+            target=self._wind_worker,
+            name="sitl-live-wind",
+            daemon=True,
+        )
+        self._wind_thread.start()
+        return True
+
     def start_of_service(self, config_path: str) -> bool:
         """Start optical flow service in simulation mode."""
         env = os.environ.copy()
         env["GDC_CONFIG_PATH"] = config_path
 
         cmd = [
-            sys.executable,
+            self.python_exec,
             "-m",
             "GDCOpticalSensors.launcher.optical_flow_sitl",
         ]
@@ -438,7 +816,7 @@ class SITLLauncher:
 
         source_port = 5760 + self.instance
         cmd = [
-            sys.executable,
+            self.python_exec,
             "-u",
             str(PROJECT_ROOT / "scripts" / "mav_udp_forwarder.py"),
             "--source-port",
@@ -470,6 +848,8 @@ class SITLLauncher:
         print(f"Waiting OF bootstrap {timeout: .1f}s before MAV forwarder...")
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if self.of_process is None:
+                return False
             if self.of_process.poll() is not None:
                 print("ERROR: OF service exited during bootstrap phase")
                 return False
@@ -482,6 +862,8 @@ class SITLLauncher:
         print("GDC Optical Sensors - SITL Simulation Launcher")
         print("=" * 60)
 
+        self._cleanup_stale_of_processes()
+
         config_path = self._prepare_config()
 
         if not self.start_sitl():
@@ -491,6 +873,16 @@ class SITLLauncher:
             self.stop()
             return False
 
+        self._cleanup_stale_sitl_tcp_clients()
+        if self.wind_spd is not None or self.wind_dir is not None:
+            initial_spd = (
+                self.wind_spd
+                if self.wind_spd is not None
+                else self.wind_spd_min
+            )
+            initial_dir = self.wind_dir if self.wind_dir is not None else 0.0
+            self._set_wind_once(initial_spd, initial_dir)
+
         if not self.start_of_service(config_path):
             self.stop()
             return False
@@ -498,6 +890,8 @@ class SITLLauncher:
         if not self._wait_of_bootstrap(timeout=8.0):
             self.stop()
             return False
+
+        self._start_wind_controller()
 
         self.running = True
         print("\n" + "=" * 60)
@@ -511,6 +905,12 @@ class SITLLauncher:
             return
         self._stopping = True
         self.running = False
+
+        if self._wind_thread:
+            print("Stopping live wind controller...")
+            self._wind_stop_event.set()
+            self._wind_thread.join(timeout=2.0)
+            self._wind_thread = None
 
         if self.of_process:
             print("Stopping OF service...")
@@ -676,6 +1076,67 @@ def main():
         default=0,
         help="SITL instance number (default: 0)",
     )
+    parser.add_argument(
+        "--print-config-diff",
+        action="store_true",
+        help=(
+            "Print unified diff between base config and generated config "
+            "before launch."
+        ),
+    )
+    parser.add_argument(
+        "--wind-spd",
+        type=float,
+        default=None,
+        help="Set initial SITL wind speed via SIM_WIND_SPD (m/s).",
+    )
+    parser.add_argument(
+        "--wind-dir",
+        type=float,
+        default=None,
+        help="Set initial SITL wind direction via SIM_WIND_DIR (degrees).",
+    )
+    parser.add_argument(
+        "--live-wind",
+        action="store_true",
+        help=(
+            "Enable realistic live wind variation by periodically writing "
+            "SIM_WIND_SPD and SIM_WIND_DIR."
+        ),
+    )
+    parser.add_argument(
+        "--wind-update-s",
+        type=float,
+        default=5.0,
+        help="Live wind update period in seconds (default: 5.0).",
+    )
+    parser.add_argument(
+        "--wind-spd-min",
+        type=float,
+        default=0.5,
+        help="Minimum live wind speed, m/s (default: 0.5).",
+    )
+    parser.add_argument(
+        "--wind-spd-max",
+        type=float,
+        default=8.0,
+        help="Maximum live wind speed, m/s (default: 8.0).",
+    )
+    parser.add_argument(
+        "--wind-spd-step",
+        type=float,
+        default=0.8,
+        help="Max speed change per live-wind update, m/s (default: 0.8).",
+    )
+    parser.add_argument(
+        "--wind-dir-step-deg",
+        type=float,
+        default=20.0,
+        help=(
+            "Max direction change per live-wind update, degrees "
+            "(default: 20.0)."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -696,6 +1157,15 @@ def main():
         frame=args.frame,
         speedup=args.speedup,
         instance=args.instance,
+        print_config_diff=args.print_config_diff,
+        wind_spd=args.wind_spd,
+        wind_dir=args.wind_dir,
+        live_wind=args.live_wind,
+        wind_update_s=args.wind_update_s,
+        wind_spd_min=args.wind_spd_min,
+        wind_spd_max=args.wind_spd_max,
+        wind_spd_step=args.wind_spd_step,
+        wind_dir_step_deg=args.wind_dir_step_deg,
     )
 
     if launcher.start():
