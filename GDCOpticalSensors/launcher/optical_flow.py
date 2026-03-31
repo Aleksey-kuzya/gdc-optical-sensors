@@ -22,6 +22,7 @@ from GDCOpticalSensors.kernel.latency_csv import (
 from GDCOpticalSensors.kernel.optical_flow import OpticalFlow
 from GDCOpticalSensors.kernel.quality import (
     apply_quality_hard_gates,
+    compute_brightness_norm,
     compute_coverage_ratio,
     compute_illum_quality,
     compute_temporal_quality,
@@ -34,6 +35,7 @@ from GDCOpticalSensors.platforms.mav.flight_controller import (
 from GDCOpticalSensors.platforms.mav.optical_flow import MavLinkOpticalFlow
 from GDCOpticalSensors.platforms.types.data import (
     CommandType,
+    LedControlInputData,
     OpticalFlowData,
     OpticalFlowMetricsData,
     OpticalFlowStreamData,
@@ -144,6 +146,7 @@ def optical_flow_loop(
     fps = config.video_input.dst_fps
     qcfg = config.quality
     stab_cfg = getattr(config, "flow_stabilization", None)
+    lcfg = config.led_control
 
     # Open optical flow with algorithm config
     of = OpticalFlow(config.algorithm)
@@ -170,6 +173,8 @@ def optical_flow_loop(
     illum_ema_alpha: float = float(qcfg.ema_alpha)
     illum_cfg = qcfg.illumination
     comp_cfg = qcfg.composite_components
+    led_brightness_cfg = getattr(lcfg, "brightness", None)
+    led_brightness_ema: float | None = None
     prev_roll_vector: float | None = None
     prev_pitch_vector: float | None = None
     dt_ema_s: float | None = None
@@ -187,6 +192,12 @@ def optical_flow_loop(
         "q_temporal": 1.0,
         "mode": "init",
     }
+    last_led_publish_time_s: float = 0.0
+    led_publish_period_s: float = (
+        1.0 / float(lcfg.mailbox_rate_hz)
+        if float(lcfg.mailbox_rate_hz) > 0.0
+        else 0.0
+    )
 
     def _log_periodic_status(
         now_s: float,
@@ -454,6 +465,41 @@ def optical_flow_loop(
                 quality = static_quality
                 q_illum = float(np.clip(static_quality / 255.0, 0.0, 1.0))
 
+            brightness_norm = q_illum
+            if (
+                lcfg.enabled
+                and led_brightness_cfg is not None
+                and bool(getattr(led_brightness_cfg, "enabled", True))
+            ):
+                brightness_raw = compute_brightness_norm(
+                    frame,
+                    height,
+                    width,
+                    roi_frac=float(
+                        getattr(led_brightness_cfg, "roi_frac", 0.7)
+                    ),
+                    subsample=int(
+                        getattr(led_brightness_cfg, "subsample", 2)
+                    ),
+                    y_min=int(getattr(led_brightness_cfg, "y_min", 16)),
+                    y_max=int(getattr(led_brightness_cfg, "y_max", 235)),
+                )
+                alpha = float(
+                    np.clip(
+                        getattr(led_brightness_cfg, "ema_alpha", 0.2),
+                        0.0,
+                        1.0,
+                    )
+                )
+                if led_brightness_ema is None:
+                    led_brightness_ema = brightness_raw
+                else:
+                    led_brightness_ema = (
+                        (1.0 - alpha) * led_brightness_ema
+                        + alpha * brightness_raw
+                    )
+                brightness_norm = float(np.clip(led_brightness_ema, 0.0, 1.0))
+
             # Масштабируем смещение в "скорость" через реальный dt, а не
             # конфиговый fps (fps оставляем как fallback на случай dt=0)
             rate_hz = (
@@ -692,6 +738,29 @@ def optical_flow_loop(
                     "mode": mode,
                 }
             )
+
+            if lcfg.enabled:
+                now_mono = time.monotonic()
+                should_publish_led = (
+                    led_publish_period_s <= 0.0
+                    or (now_mono - last_led_publish_time_s)
+                    >= led_publish_period_s
+                )
+                if should_publish_led:
+                    led_msg = Message(
+                        "led_control_input",
+                        LedControlInputData(
+                            time_usec=int(of_received_timestamp_ns / 1000),
+                            q_illum=float(q_illum),
+                            brightness_norm=float(brightness_norm),
+                            quality=int(quality),
+                            hagl_m=None,
+                            is_landing=None,
+                        ),
+                        of_received_timestamp_ns,
+                    )
+                    mailbox.put_output(led_msg)
+                    last_led_publish_time_s = now_mono
 
             # data for FC
             processing_finished_time_ns = time.time_ns()
@@ -1007,6 +1076,7 @@ class Sib5xOpticalFlowLauncher:
         mail.subscribe(process_of_cam.get_mailbox(), "command")
         mail.subscribe(process_fc.get_mailbox(), "rangefinder")
         mail.subscribe(process_fc.get_mailbox(), "optical_flow_camera")
+        mail.subscribe(process_fc.get_mailbox(), "led_control_input")
         mail.start()
 
         logger.info("Optical Flow service started")

@@ -17,6 +17,7 @@ _LOG_KIND_TO_FILENAME_FIELD = {
     "flow_vectors": "flow_vectors_filename",
     "quality_breakdown": "quality_breakdown_filename",
     "rangefinder_debug": "rangefinder_debug_filename",
+    "led_control": "led_control_filename",
 }
 
 
@@ -89,6 +90,7 @@ def resolve_csv_log_path(config, log_kind: str) -> str | None:
     rangefinder_enabled_cfg = getattr(
         csv_logs_cfg, "rangefinder_debug_enabled", None
     )
+    led_control_enabled_cfg = getattr(csv_logs_cfg, "led_control_enabled", None)
     quality_enabled = (
         perf_enabled
         if quality_enabled_cfg is None
@@ -99,6 +101,11 @@ def resolve_csv_log_path(config, log_kind: str) -> str | None:
         if rangefinder_enabled_cfg is None
         else bool(rangefinder_enabled_cfg)
     )
+    led_control_enabled = (
+        False
+        if led_control_enabled_cfg is None
+        else bool(led_control_enabled_cfg)
+    )
     if log_kind == "flow_vectors" and not flow_enabled:
         return None
     if log_kind in ("frame_latency", "kernel_latency") and not perf_enabled:
@@ -106,6 +113,8 @@ def resolve_csv_log_path(config, log_kind: str) -> str | None:
     if log_kind == "quality_breakdown" and not quality_enabled:
         return None
     if log_kind == "rangefinder_debug" and not rangefinder_enabled:
+        return None
+    if log_kind == "led_control" and not led_control_enabled:
         return None
 
     filename_field = _LOG_KIND_TO_FILENAME_FIELD.get(log_kind)

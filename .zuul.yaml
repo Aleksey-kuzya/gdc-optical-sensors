@@ -35,8 +35,8 @@
 - job:
     name: gdc-optical-sensors-deb-jammy
     run: .playbooks/build-deb.yaml
-#  dependencies:
-#   - gdc-optical-sensors-tests
+    # dependencies:
+    #   - gdc-optical-sensors-tests
     vars:
       builder_image: artifactory.gaskar.rnd:5003/ci/deb-builder:jammy
       deb_series: jammy
@@ -53,13 +53,13 @@
     name: gdc-optical-sensors-upload-dev-all
     parent: gaskar.deb-deploy-all-dev
     dependencies:
-      - name: gdc-optical-sensors-deb-jammy
-        soft: true
+      #- name: gdc-optical-sensors-deb-jammy
+      #  soft: true
       - name: gdc-optical-sensors-deb-noble
         soft: true
     vars:
       deb_series_list:
-        - jammy
+        #- jammy
         - noble
 
 - job:
@@ -95,7 +95,7 @@
         - gdc-optical-sensors-tests
         - gdc-optical-sensors-lint
         - gdc-optical-sensors-deb-noble
-        - gdc-optical-sensors-deb-jammy
+        #- gdc-optical-sensors-deb-jammy
         - gdc-optical-sensors-upload-dev-all
     gate:
       jobs:

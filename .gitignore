@@ -1,6 +1,6 @@
 .lh
 .venv
-.venv-gst/
+.venv-gst
 .vscode
 
 dist
@@ -38,3 +38,5 @@ sim_frame_*.png
 tiled_detection_metrics.json
 my_route.json
 config.json
+# local runtime artifacts
+logs/

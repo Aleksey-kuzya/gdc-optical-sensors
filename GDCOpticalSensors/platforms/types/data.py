@@ -64,6 +64,18 @@ class OpticalFlowMetricsData:
 
 
 @dataclasses.dataclass
+class LedControlInputData:
+    """Internal payload for LED controller integration."""
+
+    time_usec: int
+    q_illum: Optional[float] = None  # normalized illumination quality, 0..1
+    brightness_norm: Optional[float] = None  # normalized Y-median brightness
+    quality: Optional[int] = None  # quality byte, 0..255
+    hagl_m: Optional[float] = None
+    is_landing: Optional[bool] = None
+
+
+@dataclasses.dataclass
 class RangefinderData:
     time_usec: int
     sensor_id: int

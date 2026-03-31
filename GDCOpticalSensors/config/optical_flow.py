@@ -6,7 +6,7 @@ This module contains the configuration for the OpticalFlow.
 
 from typing import Optional, Tuple, Type
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from GDCOpticalSensors.config.manager import (
     AsyncConfigManager,
@@ -418,6 +418,185 @@ class QualityConfig(BaseModel):
     )
 
 
+class LedBrightnessConfig(BaseModel):
+    """Параметры отдельного канала яркости кадра для LED-контроллера."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить отдельный расчет brightness_norm (0..1) для AUTO LED."
+        ),
+    )
+    roi_frac: float = Field(
+        default=0.7,
+        ge=0.1,
+        le=1.0,
+        description="Доля центра кадра для оценки яркости.",
+    )
+    subsample: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        description="Субдискретизация яркости (1=без пропуска, 2=каждый 2-й).",
+    )
+    y_min: int = Field(
+        default=16,
+        ge=0,
+        le=255,
+        description="Нижняя граница Y для нормализации brightness_norm.",
+    )
+    y_max: int = Field(
+        default=235,
+        ge=0,
+        le=255,
+        description="Верхняя граница Y для нормализации brightness_norm.",
+    )
+    ema_alpha: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description="EMA alpha для сглаживания brightness_norm.",
+    )
+
+
+class LedControlConfig(BaseModel):
+    """LED landing light control parameters."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable integrated LED control in flight controller process."
+        ),
+    )
+    servo_number: int = Field(default=7, ge=1, le=32)
+
+    off_pwm: int = Field(default=0, ge=0, le=20000)
+    static_pwm: int = Field(default=14000, ge=0, le=20000)
+    beacon_pwm: int = Field(default=18000, ge=0, le=20000)
+    beacon_hz: float = Field(default=1.0, ge=0.1, le=20.0)
+
+    auto_pwm_min: int = Field(default=3000, ge=0, le=20000)
+    auto_pwm_max: int = Field(default=20000, ge=0, le=20000)
+    force_off_above_hagl_m: float = Field(
+        default=15.0,
+        ge=0.0,
+        le=1000.0,
+        description=(
+            "Force LED off (off_pwm) in AUTO mode when measured HAGL "
+            "from rangefinder is above this threshold in meters. "
+            "Set to 0 to disable."
+        ),
+    )
+    auto_no_illum_pwm: int = Field(
+        default=0,
+        ge=0,
+        le=20000,
+        description=(
+            "PWM applied in AUTO mode when brightness input is stale/missing "
+            "(e.g. Illum_norm=n/a in eco suspend)."
+        ),
+    )
+    auto_require_armed: bool = Field(
+        default=True,
+        description=(
+            "Require vehicle armed state for AUTO mode output. "
+            "If true and vehicle is disarmed, AUTO sends off_pwm."
+        ),
+    )
+    hagl_timeout_ms: int = Field(
+        default=1000,
+        ge=50,
+        description=(
+            "Max age of HAGL data (ms) for force_off_above_hagl_m gate. "
+            "If stale, behavior is controlled by hagl_stale_action."
+        ),
+    )
+    hagl_stale_action: str = Field(
+        default="force_off",
+        description=(
+            "Behavior when HAGL is stale for force_off gate: "
+            "'ignore' or 'force_off'."
+        ),
+    )
+    illum_target_norm: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="Target normalized frame brightness for AUTO PI loop.",
+    )
+    pi_kp: float = Field(
+        default=0.12,
+        ge=0.0,
+        le=5.0,
+        description="Proportional gain of AUTO brightness PI regulator.",
+    )
+    pi_ki: float = Field(
+        default=0.03,
+        ge=0.0,
+        le=5.0,
+        description="Integral gain of AUTO brightness PI regulator.",
+    )
+    pi_integral_limit: float = Field(
+        default=1.2,
+        ge=0.0,
+        le=20.0,
+        description="Absolute clamp limit for AUTO PI integral term.",
+    )
+    rc_mode_switch_enabled: bool = Field(
+        default=True,
+        description=(
+            "Use FC RC_CHANNELS level on rc_mode_channel to select LED mode "
+            "(1000=static, 1500=auto, 2000=beacon) instead of NAMED_VALUE_INT."
+        ),
+    )
+    rc_mode_channel: int = Field(
+        default=9,
+        ge=1,
+        le=18,
+        description=(
+            "1-based RC channel number used for LED mode switch in "
+            "RC_CHANNELS message."
+        ),
+    )
+    mode_name: str = Field(default="led_mode")
+    mode_static: int = Field(default=0)
+    mode_auto: int = Field(default=1)
+    mode_beacon: int = Field(default=2)
+
+    illum_timeout_ms: int = Field(default=1000, ge=50)
+    keepalive_ms: int = Field(default=500, ge=50)
+    mailbox_rate_hz: float = Field(
+        default=15.0,
+        ge=1.0,
+        le=60.0,
+        description=(
+            "Rate for publishing led_control_input from optical flow loop."
+        ),
+    )
+
+    brightness: LedBrightnessConfig = Field(
+        default_factory=LedBrightnessConfig
+    )
+    q_illum_alpha: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        description="EMA alpha for q_illum smoothing in LED controller.",
+    )
+    shutdown_off_on_exit: bool = Field(
+        default=True,
+        description="Send off_pwm on process/service shutdown.",
+    )
+    log_keepalive: bool = Field(
+        default=True,
+        description="Log keepalive DO_SET_SERVO transmissions.",
+    )
+    log_pi_debug: bool = Field(
+        default=False,
+        description="Log intermediate PI controller values in AUTO mode.",
+    )
+
+
 class FeatureDetectionConfig(BaseModel):
     """Parameters for corner detection via goodFeaturesToTrack."""
 
@@ -713,6 +892,7 @@ class OpticalFlowKernelConfig(BaseModel):
         default_factory=VideoRecordingConfig
     )
     quality: QualityConfig = Field(default_factory=QualityConfig)
+    led_control: LedControlConfig = Field(default_factory=LedControlConfig)
     algorithm: OpticalFlowAlgorithmConfig = Field(
         default_factory=OpticalFlowAlgorithmConfig
     )
@@ -725,7 +905,7 @@ class MavLinkFCConfig(BaseModel):
     """MavLink configuration."""
 
     name: str = "zhuk"
-    url: str = "udpin:127.0.0.1:14551"
+    url: str = "udpin:0.0.0.0:14551"
 
     # Параметры переподключения
     reconnect_enabled: bool = Field(
@@ -921,6 +1101,13 @@ class CsvLogsConfig(BaseModel):
             "Если null, используется performance_metrics_enabled."
         ),
     )
+    led_control_enabled: bool | None = Field(
+        default=False,
+        description=(
+            "Включить CSV-лог управления LED-подсветкой "
+            "(режим/причина/PWM/Illum_norm/PI debug)."
+        ),
+    )
     frame_latency_filename: str = Field(
         default="frame_latency.csv",
         description="Имя CSV-файла latency этапа кадр->FC.",
@@ -940,6 +1127,10 @@ class CsvLogsConfig(BaseModel):
     rangefinder_debug_filename: str = Field(
         default="rangefinder_debug.csv",
         description="Имя CSV-файла с телеметрией дальномера (debug).",
+    )
+    led_control_filename: str = Field(
+        default="led_control.csv",
+        description="Имя CSV-файла с логом управления LED-подсветкой.",
     )
     # DEPRECATED: используйте root_dir.
     root_directory: Optional[str] = Field(
@@ -1245,6 +1436,25 @@ class Config(BaseModel):
     rangefinder: RangefinderConfig = Field(default_factory=RangefinderConfig)
     csv_logs: CsvLogsConfig = Field(default_factory=CsvLogsConfig)
     simulation: SimulationConfig = Field(default_factory=SimulationConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_kernel_fc(cls, data):
+        """
+        Backward-compatible normalization for misplaced fc config.
+
+        Some old/manual configs put `fc` inside `kernel`. We normalize this
+        by copying `kernel.fc` to root `fc` when root `fc` is absent.
+        """
+        if not isinstance(data, dict):
+            return data
+
+        root_fc = data.get("fc")
+        kernel = data.get("kernel")
+        kernel_fc = kernel.get("fc") if isinstance(kernel, dict) else None
+        if root_fc is None and isinstance(kernel_fc, dict):
+            data["fc"] = kernel_fc
+        return data
 
 
 class OpticalFlowConfigManager(AsyncConfigManager):

@@ -1059,6 +1059,9 @@ class OpticalFlow:
                 lk_valid,
             )
             self._last_kernel_timings.update(update_stats)
+            self._last_tracking_quality["features_tracked_count"] = int(
+                update_stats.get("tracked_after_update_count", len(ctx.good_new))
+            )
             self._last_kernel_timings["post_lk_update_end_ns"] = time.time_ns()
         else:
             self.feature_tracker.record_failure()
@@ -1095,6 +1098,9 @@ class OpticalFlow:
             self.logger.warning("No points successfully tracked")
             return self._empty_flow_result(ctx.dt)
         self._last_kernel_timings["flow_vectors_count"] = int(
+            len(ctx.flow_vectors)
+        )
+        self._last_tracking_quality["flow_vectors_count"] = int(
             len(ctx.flow_vectors)
         )
 

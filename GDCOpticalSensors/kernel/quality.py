@@ -89,6 +89,39 @@ def compute_illum_quality(
     return illum_quality
 
 
+def compute_brightness_norm(
+    frame_nv12: np.ndarray,
+    height: int,
+    width: int,
+    roi_frac: float = 0.7,
+    subsample: int = 2,
+    y_min: int = 16,
+    y_max: int = 235,
+) -> float:
+    """
+    Вычисляет нормализованную яркость кадра (0..1) по медиане Y-плоскости.
+
+    Это отдельная метрика для прикладной логики (например, LED), не связанная
+    с quality-гейтами optical flow.
+    """
+    y_plane = frame_nv12[:height, :width]
+
+    margin_y = int(height * (1 - roi_frac) / 2)
+    margin_x = int(width * (1 - roi_frac) / 2)
+    y_roi = y_plane[margin_y : height - margin_y, margin_x : width - margin_x]
+
+    y_sampled = y_roi[::subsample, ::subsample].ravel()
+    if y_sampled.size == 0:
+        return 0.0
+
+    y_med = float(np.median(y_sampled))
+    y_lo = float(min(y_min, y_max))
+    y_hi = float(max(y_min, y_max))
+    if y_hi - y_lo <= 1e-6:
+        return 0.0
+    return clamp01((y_med - y_lo) / (y_hi - y_lo))
+
+
 def compute_coverage_ratio(
     flow_points: np.ndarray,
     width: int,

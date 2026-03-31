@@ -13,6 +13,7 @@ import pytest
 from GDCOpticalSensors.config import manager as m
 from GDCOpticalSensors.config.optical_flow import (
     Config,
+    LedControlConfig,
     Lidar2000Config,
     MavLinkOFConfig,
     OpticalFlowSyncConfigManager,
@@ -83,6 +84,28 @@ def test_full_config_of_enabled_deserialization():
     }
     cfg = Config.model_validate(raw)
     assert cfg.of.enabled is False
+
+
+def test_config_migrates_legacy_kernel_fc_to_root_fc():
+    """Проверяем миграцию legacy поля kernel.fc в корневой fc."""
+    raw = {
+        "kernel": {
+            "fc": {
+                "url": "udpin:127.0.0.1:14551",
+                "name": "legacy",
+            }
+        }
+    }
+    cfg = Config.model_validate(raw)
+    assert cfg.fc.url == "udpin:127.0.0.1:14551"
+    assert cfg.fc.name == "legacy"
+
+
+def test_led_control_rc_mode_defaults_to_enabled():
+    """Проверяем, что RC-переключение режимов LED включено по умолчанию."""
+    cfg = LedControlConfig()
+    assert cfg.rc_mode_switch_enabled is True
+    assert cfg.rc_mode_channel == 9
 
 
 # --- Tests for Lidar2000Config.enabled ---

@@ -15,6 +15,7 @@ def _cfg(**kwargs):
         "flow_vectors_enabled": True,
         "quality_breakdown_enabled": None,
         "rangefinder_debug_enabled": None,
+        "led_control_enabled": False,
         "root_dir": "/tmp/csv-logs",
         "app_subdir": "gdc-test",
         "timestamp_format": "%Y",
@@ -23,6 +24,7 @@ def _cfg(**kwargs):
         "flow_vectors_filename": "flow.csv",
         "quality_breakdown_filename": "quality.csv",
         "rangefinder_debug_filename": "rf.csv",
+        "led_control_filename": "led.csv",
     }
     defaults.update(kwargs)
     return SimpleNamespace(**defaults)
@@ -117,12 +119,14 @@ def test_resolve_csv_log_path_for_kinds_and_errors(tmp_path, monkeypatch):
     rangefinder_path = csv_logs.resolve_csv_log_path(
         config, "rangefinder_debug"
     )
+    led_path = csv_logs.resolve_csv_log_path(config, "led_control")
 
     assert frame_path.endswith("/frame.csv")
     assert kernel_path.endswith("/kernel.csv")
     assert flow_path.endswith("/flow.csv")
     assert quality_path.endswith("/quality.csv")
     assert rangefinder_path.endswith("/rf.csv")
+    assert led_path is None
 
     config_no_perf = SimpleNamespace(
         csv_logs=_cfg(
@@ -144,6 +148,9 @@ def test_resolve_csv_log_path_for_kinds_and_errors(tmp_path, monkeypatch):
     assert (
         csv_logs.resolve_csv_log_path(config_no_perf, "rangefinder_debug")
         is None
+    )
+    assert (
+        csv_logs.resolve_csv_log_path(config_no_perf, "led_control") is None
     )
 
     config_no_flow = SimpleNamespace(
@@ -179,9 +186,26 @@ def test_resolve_csv_log_path_independent_quality_and_rangefinder_flags(
     rangefinder_path = csv_logs.resolve_csv_log_path(
         config, "rangefinder_debug"
     )
+    led_path = csv_logs.resolve_csv_log_path(config, "led_control")
     frame_path = csv_logs.resolve_csv_log_path(config, "frame_latency")
 
     assert quality_path is not None
     assert quality_path.endswith("/quality.csv")
     assert rangefinder_path is None
+    assert led_path is None
     assert frame_path is None
+
+
+def test_resolve_csv_log_path_led_control_flag(tmp_path, monkeypatch):
+    monkeypatch.delenv(csv_logs.CSV_LOG_SESSION_DIR_ENV, raising=False)
+    config = SimpleNamespace(
+        csv_logs=_cfg(
+            root_dir=str(tmp_path),
+            performance_metrics_enabled=False,
+            flow_vectors_enabled=False,
+            led_control_enabled=True,
+        )
+    )
+    led_path = csv_logs.resolve_csv_log_path(config, "led_control")
+    assert led_path is not None
+    assert led_path.endswith("/led.csv")

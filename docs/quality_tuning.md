@@ -118,3 +118,175 @@
 - **`quality` постоянно низкий в нормальных условиях**: проверьте full vs video range (пороги `t_dark/t_bright`), увеличьте `mid_tol`.
 - **`quality` не реагирует на пересвет**: уменьшите `bright_tol` или опустите `t_bright`.
 - **Сильное влияние фонаря/неба**: уменьшите `roi_frac` (например 0.6).
+
+---
+
+## Интеграция LED-подсветки (kernel.led_control)
+
+Для управления подсветкой в `fc-process` теперь используется отдельный
+канал `brightness_norm` (медиана Y по ROI, 0..1), который считается
+параллельно quality:
+- режим по умолчанию при старте сервиса: `AUTO`;
+- источник переключения режима задается конфигом:
+  - `rc_mode_switch_enabled=true` (по умолчанию) -> по уровню `RC_CHANNELS.chanN_raw`, где `N=rc_mode_channel`:
+    `1000 -> static`, `1500 -> auto`, `2000 -> beacon`;
+  - `rc_mode_switch_enabled=false` -> **однократный** `NAMED_VALUE_INT` по имени `kernel.led_control.mode_name` (по умолчанию `led_mode`);
+- выбранный режим работает в виде latch: сохраняется до рестарта сервиса или до нового управляющего входа (`NAMED_VALUE_INT` или уровень RC-канала, если включен RC-режим);
+- источник приема `NAMED_VALUE_INT` задается через `fc.url` (рекомендуемо `udpin:0.0.0.0:14551` для внешнего инжектора);
+- `AUTO` использует свежий `brightness_norm` как обратную связь PI-регулятора PWM;
+- `AUTO` может требовать `armed=true` через `auto_require_armed`
+  (по умолчанию включено);
+- если вход `brightness_norm` неактуален/отсутствует (`Illum_norm=n/a`),
+  в `AUTO` применяется `auto_no_illum_pwm` (по умолчанию `0`);
+- только в `AUTO` подсветка принудительно выключается (`off_pwm`),
+  если `hagl_m > force_off_above_hagl_m`;
+- высотный gate применяется только по свежему HAGL
+  (`hagl_timeout_ms`), а поведение при устаревшем HAGL задается
+  `hagl_stale_action`:
+  - `ignore` — игнорировать высотный gate;
+  - `force_off` — принудительно выключать LED (значение по умолчанию);
+
+Минимальный пример:
+
+```json
+{
+  "fc": {
+    "url": "udpin:0.0.0.0:14551"
+  },
+  "kernel": {
+    "led_control": {
+      "enabled": true,
+      "servo_number": 7,
+      "rc_mode_switch_enabled": true,
+      "rc_mode_channel": 9,
+      "mode_name": "led_mode",
+      "mode_static": 0,
+      "mode_auto": 1,
+      "mode_beacon": 2,
+      "off_pwm": 0,
+      "static_pwm": 14000,
+      "beacon_pwm": 18000,
+      "beacon_hz": 1.0,
+      "auto_pwm_min": 3000,
+      "auto_pwm_max": 20000,
+      "auto_no_illum_pwm": 0,
+      "auto_require_armed": true,
+      "force_off_above_hagl_m": 15.0,
+      "hagl_timeout_ms": 1000,
+      "hagl_stale_action": "force_off",
+      "illum_target_norm": 0.3,
+      "pi_kp": 0.12,
+      "pi_ki": 0.03,
+      "pi_integral_limit": 1.2,
+      "brightness": {
+        "enabled": true,
+        "roi_frac": 0.7,
+        "subsample": 2,
+        "y_min": 16,
+        "y_max": 235,
+        "ema_alpha": 0.2
+      }
+    }
+  }
+}
+```
+
+### Режимы LED: как пользоваться
+
+- `static` — постоянный PWM `static_pwm`.
+- `beacon` — мигание `beacon_pwm` с частотой `beacon_hz`.
+- `auto` — PI-регулирование к `illum_target_norm` по `brightness_norm`.
+
+Переключение режимов выполняется one-shot командой `NAMED_VALUE_INT`:
+значение режима достаточно отправить несколько раз (обычно 3) для
+надежности доставки, постоянная отправка не требуется.
+
+### Переключение режимов без инжектора
+
+Ниже пример прямой отправки `NAMED_VALUE_INT` через `pymavlink`.
+Актуально, когда `rc_mode_switch_enabled=false`.
+По умолчанию используются значения:
+- `static = 0`
+- `auto = 1`
+- `beacon = 2`
+- имя поля: `led_mode` (`kernel.led_control.mode_name`)
+
+Пример: переключить в `beacon` (3 отправки для надежности):
+
+```bash
+python3 - <<'PY'
+from pymavlink import mavutil
+import time
+
+endpoint = "udpout:192.168.69.15:14551"
+mode_name = b"led_mode"
+mode_value = 2  # static=0, auto=1, beacon=2
+
+m = mavutil.mavlink_connection(endpoint, source_system=201, source_component=1)
+t0 = time.monotonic()
+for _ in range(3):
+    t_ms = int((time.monotonic() - t0) * 1000) & 0xFFFFFFFF
+    m.mav.named_value_int_send(t_ms, mode_name, int(mode_value))
+    time.sleep(0.05)
+print("sent led_mode =", mode_value)
+PY
+```
+
+Аналогично:
+- `mode_value = 0` -> `static`
+- `mode_value = 1` -> `auto`
+- `mode_value = 2` -> `beacon`
+
+### Практическая проверка режимов
+
+Примеры с инжектором:
+
+```bash
+python3 /home/rtim/led_control_script/injector.py \
+  --endpoint "udpout:192.168.69.15:14551" \
+  --mode static \
+  --mode-burst-count 3 \
+  --rate-hz 10
+```
+
+```bash
+python3 /home/rtim/led_control_script/injector.py \
+  --endpoint "udpout:192.168.69.15:14551" \
+  --mode beacon \
+  --mode-burst-count 3 \
+  --rate-hz 10
+```
+
+```bash
+python3 /home/rtim/led_control_script/injector.py \
+  --endpoint "udpout:192.168.69.15:14551" \
+  --mode auto \
+  --mode-burst-count 3 \
+  --landing \
+  --rate-hz 10
+```
+
+Просмотр логов LED и статуса триггера:
+
+```bash
+sudo journalctl -u gdc-optical-sensors.service -f -o cat \
+  | grep -E "LED pwm sent|mode=auto|reason=auto_wait_armed|armed="
+```
+
+Ожидаемое поведение для `AUTO`:
+- `DISARMED` + `auto_require_armed=true` -> `pwm=off_pwm`;
+- `ARMED` -> активное PI-регулирование PWM при свежем входе;
+- при `Illum_norm=n/a` -> `pwm=auto_no_illum_pwm` (по умолчанию `0`);
+- высотный guard `force_off_above_hagl_m` действует всегда.
+
+### CSV-лог LED-контроллера
+
+Для записи телеметрии LED в отдельный CSV-файл:
+- `csv_logs.enabled = true`
+- `csv_logs.led_control_enabled = true`
+- `csv_logs.led_control_filename = "led_control.csv"` (или свое имя)
+
+В `led_control.csv` пишутся: `mode`, `reason`, `pwm`, `illum_norm`,
+`armed`, `is_landing`, `fc_mode`, `hagl_m` и PI-диагностика
+(`target_illum`, `error`, `p_term`, `i_term`, `integral`, `dt_s`,
+`base_pwm`, `delta_pwm`, `target_pwm`).

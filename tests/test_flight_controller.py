@@ -9,6 +9,7 @@ from GDCOpticalSensors.platforms.mav.flight_controller import (
 )
 from GDCOpticalSensors.platforms.types.data import (
     CommandType,
+    LedControlInputData,
     OpticalFlowData,
     RangefinderData,
 )
@@ -32,6 +33,8 @@ def build_controller_stub() -> MavLinkFlightController:
     controller._reconnect_delay_s = 2.0
     controller._last_reconnect_attempt_s = None
     controller._fc_offline_start_s = None
+    controller._led_enabled = False
+    controller._led_cfg = SimpleNamespace(enabled=False)
     controller._rangefinder_controller = SimpleNamespace(
         _short=None,
         _long=None,
@@ -687,6 +690,7 @@ class TestMailboxAndProcessing:
 class TestFlightControllerInitAndOpen:
     def test_init_applies_reconnect_kwargs(self):
         cfg = SimpleNamespace(
+            kernel=SimpleNamespace(led_control=SimpleNamespace(enabled=False)),
             rangefinder=SimpleNamespace(
                 selector=SimpleNamespace(
                     max_age_ms=100, min_quality=0, prefer_sensor_ids=[]
@@ -747,3 +751,343 @@ class TestFlightControllerInitAndOpen:
         c._rangefinder_controller.open.assert_called_once()
         assert c.add_callback.call_count == 5
         assert c.add_mav_reader_callback.call_count == 4
+
+
+def build_led_controller_stub() -> MavLinkFlightController:
+    controller = build_controller_stub()
+    controller._led_enabled = True
+    controller._led_mode_value = 1
+    controller._led_mode_last_time_s = 100.0
+    controller._led_input_last_time_s = 100.0
+    controller._led_hagl_last_time_s = 100.0
+    controller._led_q_illum = 0.4
+    controller._led_brightness_norm = 0.4
+    controller._led_hagl_m = 2.0
+    controller._led_last_pwm_sent = None
+    controller._led_fc_mode_name = "LAND"
+    controller._is_landing = True
+    controller._led_cfg = SimpleNamespace(
+        mode_static=0,
+        mode_auto=1,
+        mode_beacon=2,
+        rc_mode_switch_enabled=False,
+        rc_mode_channel=9,
+        static_pwm=14000,
+        beacon_pwm=18000,
+        beacon_hz=1.0,
+        off_pwm=0,
+        illum_timeout_ms=1000,
+        auto_no_illum_pwm=0,
+        auto_require_armed=True,
+        hagl_timeout_ms=1000,
+        hagl_stale_action="ignore",
+        auto_pwm_min=2000,
+        auto_pwm_max=19000,
+        force_off_above_hagl_m=15.0,
+        illum_target_norm=0.45,
+        pi_kp=0.08,
+        pi_ki=0.04,
+        pi_integral_limit=2.0,
+        keepalive_ms=500,
+        log_keepalive=False,
+        servo_number=7,
+        q_illum_alpha=0.2,
+    )
+    return controller
+
+
+class TestLedControlHelpers:
+    def test_mode_mapping_and_fresh_checks(self):
+        controller = build_led_controller_stub()
+
+        assert controller._mode_name_from_value(0) == "static"
+        assert controller._mode_name_from_value(1) == "auto"
+        assert controller._mode_name_from_value(2) == "beacon"
+        assert controller._mode_name_from_value(999) == "unknown"
+
+        assert controller._is_led_data_fresh(None, 1000, 10.0) is False
+        assert controller._is_led_data_fresh(10.0, 0, 100.0) is True
+        assert controller._is_led_data_fresh(10.0, 1000, 10.5) is True
+        assert controller._is_led_data_fresh(10.0, 1000, 12.0) is False
+        assert controller._mode_value_from_rc_pwm(1000) == 0
+        assert controller._mode_value_from_rc_pwm(1500) == 1
+        assert controller._mode_value_from_rc_pwm(2000) == 2
+
+    def test_auto_require_armed_gate(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_input_last_time_s = 101.0
+        controller._led_brightness_norm = 0.2
+        controller._armed = False
+        pwm, mode, reason = controller._compute_led_target_pwm(now=101.1)
+        assert (mode, reason, pwm) == (
+            "auto",
+            "auto_wait_armed",
+            controller._led_cfg.off_pwm,
+        )
+
+        controller._armed = True
+        pwm, mode, reason = controller._compute_led_target_pwm(now=101.2)
+        assert mode == "auto"
+        assert reason == "ok"
+        assert (
+            controller._led_cfg.auto_pwm_min
+            <= pwm
+            <= controller._led_cfg.auto_pwm_max
+        )
+
+    def test_compute_target_pwm_latched_mode_and_auto(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_static
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert (pwm, mode, reason) == (14000, "static", "ok")
+
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_input_last_time_s = 101.0
+        controller._led_brightness_norm = 0.2
+        controller._led_q_illum = 0.2
+        pwm, mode, reason = controller._compute_led_target_pwm(now=101.0)
+        assert mode == "auto"
+        assert reason == "ok"
+        assert (
+            controller._led_cfg.auto_pwm_min
+            <= pwm
+            <= controller._led_cfg.auto_pwm_max
+        )
+
+    def test_beacon_and_pwm_clip(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_beacon
+
+        pwm_hi, mode, reason = controller._compute_led_target_pwm(now=0.1)
+        assert mode == "beacon"
+        assert reason == "ok"
+        assert pwm_hi in (
+            controller._led_cfg.beacon_pwm,
+            controller._led_cfg.off_pwm,
+        )
+
+        controller._led_last_pwm_sent = 1000
+        limited = controller._apply_led_rate_limit(2000)
+        assert limited == 2000
+
+    def test_hagl_limit_forces_led_off_only_in_auto(self):
+        controller = build_led_controller_stub()
+        controller._led_hagl_m = 16.0
+        controller._led_hagl_last_time_s = 199.9
+        controller._led_cfg.force_off_above_hagl_m = 15.0
+        controller._led_cfg.hagl_timeout_ms = 1000
+        controller._led_cfg.hagl_stale_action = "ignore"
+
+        controller._led_mode_value = controller._led_cfg.mode_static
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert mode == "static"
+        assert reason == "ok"
+        assert pwm == controller._led_cfg.static_pwm
+
+        controller._led_mode_value = controller._led_cfg.mode_beacon
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert mode == "beacon"
+        assert reason == "ok"
+        assert pwm in (
+            controller._led_cfg.beacon_pwm,
+            controller._led_cfg.off_pwm,
+        )
+
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_input_last_time_s = 199.9
+        controller._led_brightness_norm = 0.2
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert mode == "auto"
+        assert reason == "hagl_force_off"
+        assert pwm == controller._led_cfg.off_pwm
+
+    def test_hagl_stale_policy_ignore_vs_force_off(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_hagl_m = 20.0
+        controller._led_hagl_last_time_s = 100.0
+        controller._led_cfg.force_off_above_hagl_m = 15.0
+        controller._led_cfg.hagl_timeout_ms = 500
+        controller._led_input_last_time_s = 199.9
+        controller._led_brightness_norm = 0.2
+        controller._armed = True
+
+        controller._led_cfg.hagl_stale_action = "ignore"
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert mode == "auto"
+        assert reason == "ok"
+        assert (
+            controller._led_cfg.auto_pwm_min
+            <= pwm
+            <= controller._led_cfg.auto_pwm_max
+        )
+
+        controller._led_cfg.hagl_stale_action = "force_off"
+        pwm, mode, reason = controller._compute_led_target_pwm(now=200.0)
+        assert mode == "auto"
+        assert reason == "hagl_stale_force_off"
+        assert pwm == controller._led_cfg.off_pwm
+
+    def test_led_control_callback_send_and_keepalive_skip(self, monkeypatch):
+        controller = build_led_controller_stub()
+        controller._compute_led_target_pwm = Mock(
+            return_value=(1500, "auto", "ok")
+        )
+        controller._send_led_pwm = Mock()
+
+        # First call should send because no previous PWM exists.
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.0,
+        )
+        controller._led_control_callback()
+        controller._send_led_pwm.assert_called_once()
+
+        # Second call should be skipped: same PWM and keepalive not due.
+        controller._send_led_pwm.reset_mock()
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 10.1,
+        )
+        controller._led_control_callback()
+        controller._send_led_pwm.assert_not_called()
+
+    def test_send_led_pwm_uses_default_targets_and_logs(self):
+        controller = build_led_controller_stub()
+        controller._conn.target_system = None
+        controller._conn.target_component = None
+
+        controller._send_led_pwm(
+            1234,
+            mode_name="auto",
+            reason="test",
+            force_log=True,
+        )
+
+        controller._conn.mav.command_long_send.assert_called_once()
+        args = controller._conn.mav.command_long_send.call_args.args
+        assert args[0] == 1
+        assert args[1] == 1
+        assert int(args[2]) > 0  # MAV_CMD_DO_SET_SERVO
+        assert args[4] == float(controller._led_cfg.servo_number)
+        assert args[5] == 1234.0
+        controller.logger.info.assert_called()
+
+    def test_handler_named_value_int_updates_mode_by_name(self, monkeypatch):
+        controller = build_led_controller_stub()
+        controller._led_cfg.mode_name = "led_mode"
+        controller._led_mode_value = 0
+
+        msg = SimpleNamespace(name=b"led_mode\x00", value=2)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 55.0,
+        )
+        controller._handler_named_value_int_callback(msg)
+
+        assert controller._led_mode_value == 2
+        assert controller._led_mode_last_time_s == 55.0
+
+        # Wrong name must be ignored.
+        msg_bad = SimpleNamespace(name=b"other\x00", value=1)
+        controller._handler_named_value_int_callback(msg_bad)
+        assert controller._led_mode_value == 2
+
+    def test_handler_named_value_int_ignored_when_rc_switch_enabled(
+        self, monkeypatch
+    ):
+        controller = build_led_controller_stub()
+        controller._led_cfg.mode_name = "led_mode"
+        controller._led_cfg.rc_mode_switch_enabled = True
+        controller._led_mode_value = 0
+        msg = SimpleNamespace(name=b"led_mode\x00", value=2)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 55.0,
+        )
+        controller._handler_named_value_int_callback(msg)
+        assert controller._led_mode_value == 0
+
+    def test_handler_rc_channels_updates_mode_from_config_channel(
+        self, monkeypatch
+    ):
+        controller = build_led_controller_stub()
+        controller._led_cfg.rc_mode_switch_enabled = True
+        controller._led_cfg.rc_mode_channel = 8
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        msg = SimpleNamespace(chan8_raw=2000)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 66.0,
+        )
+
+        controller._handler_rc_channels_callback(msg)
+        assert controller._led_mode_value == controller._led_cfg.mode_beacon
+        assert controller._led_mode_last_time_s == 66.0
+
+    def test_handler_extended_sys_state_updates_landing(self, monkeypatch):
+        controller = build_led_controller_stub()
+        msg = SimpleNamespace(landed_state=4)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller."
+            "mavutil.mavlink.MAV_LANDED_STATE_LANDING",
+            4,
+        )
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 77.0,
+        )
+
+        controller._handler_extended_sys_state_callback(msg)
+        assert controller._is_landing is True
+        assert controller._led_landing_state_last_time_s == 77.0
+
+    def test_handle_led_control_input_updates_ema_and_hagl(self, monkeypatch):
+        controller = build_led_controller_stub()
+        controller._led_q_illum_ema = None
+        controller._led_q_illum = None
+
+        data = LedControlInputData(
+            time_usec=1,
+            q_illum=0.3,
+            brightness_norm=0.7,
+            quality=100,
+            hagl_m=1.5,
+            is_landing=False,
+        )
+        msg = SimpleNamespace(get_data=lambda: data)
+        monkeypatch.setattr(
+            "GDCOpticalSensors.platforms.mav.flight_controller.time.monotonic",
+            lambda: 88.0,
+        )
+        controller._handle_led_control_input(msg)
+
+        assert controller._led_input_last_time_s == 88.0
+        assert controller._led_q_illum is not None
+        assert controller._led_brightness_norm == 0.7
+        assert controller._led_hagl_m == 1.5
+        assert controller._is_landing is False
+
+    def test_auto_mode_missing_input_keeps_off(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_input_last_time_s = 0.0
+        controller._armed = True
+
+        pwm, mode, reason = controller._compute_led_target_pwm(now=100.0)
+        assert mode == "auto"
+        assert reason == "auto_no_illum"
+        assert pwm == controller._led_cfg.off_pwm
+
+    def test_auto_mode_missing_input_uses_configured_pwm(self):
+        controller = build_led_controller_stub()
+        controller._led_mode_value = controller._led_cfg.mode_auto
+        controller._led_input_last_time_s = 0.0
+        controller._led_cfg.auto_no_illum_pwm = 5000
+        controller._armed = True
+
+        pwm, mode, reason = controller._compute_led_target_pwm(now=100.0)
+        assert mode == "auto"
+        assert reason == "auto_no_illum"
+        assert pwm == 5000
