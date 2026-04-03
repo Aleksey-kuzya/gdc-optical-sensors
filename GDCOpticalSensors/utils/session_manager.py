@@ -8,7 +8,7 @@ log files.
 from datetime import datetime
 import json
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from GDCOpticalSensors.core.logger import get_logger
 
@@ -94,8 +94,15 @@ class SessionDirectoryManager:
         Returns:
             List of tuples: (session_path, size_bytes, modification_time)
         """
+        sessions = self._scan_sessions(self.base_directory)
+        return sessions
+
+    @staticmethod
+    def _scan_sessions(
+        base_directory: Path,
+    ) -> List[Tuple[Path, int, datetime]]:
         sessions = []
-        for session_path in self.base_directory.iterdir():
+        for session_path in base_directory.iterdir():
             if not session_path.is_dir():
                 continue
 
@@ -118,6 +125,61 @@ class SessionDirectoryManager:
         # Sort by modification time (oldest first)
         sessions.sort(key=lambda x: x[2])
         return sessions
+
+    @staticmethod
+    def cleanup_storage(
+        base_directory: str,
+        max_storage_size_mb: int,
+        exclude_dirs: Optional[List[str]] = None,
+    ) -> dict:
+        """Cleanup old session directories to fit storage limit.
+
+        This method can be called online during recording (e.g. before
+        opening a new chunk file).
+        """
+        logger = get_logger("SessionDirectoryManager")
+        base_path = Path(base_directory)
+        if not base_path.exists():
+            return {
+                "removed_count": 0,
+                "removed_bytes": 0,
+                "total_size_bytes": 0,
+                "max_size_bytes": max_storage_size_mb * 1024 * 1024,
+            }
+
+        max_storage_size_bytes = max_storage_size_mb * 1024 * 1024
+        excluded = {str(Path(p).resolve()) for p in (exclude_dirs or [])}
+        sessions = SessionDirectoryManager._scan_sessions(base_path)
+        current_size = sum(size for _, size, _ in sessions)
+        removed_count = 0
+        removed_bytes = 0
+
+        for session_path, size, _ in sessions:
+            if current_size <= max_storage_size_bytes:
+                break
+            if str(session_path.resolve()) in excluded:
+                continue
+            try:
+                import shutil
+
+                logger.info(
+                    f"Online cleanup removing session directory: {session_path}"
+                )
+                shutil.rmtree(session_path)
+                current_size -= size
+                removed_count += 1
+                removed_bytes += size
+            except OSError as e:
+                logger.error(
+                    f"Failed to remove session directory {session_path}: {e}"
+                )
+
+        return {
+            "removed_count": removed_count,
+            "removed_bytes": removed_bytes,
+            "total_size_bytes": max(current_size, 0),
+            "max_size_bytes": max_storage_size_bytes,
+        }
 
     def _cleanup_old_sessions(self) -> None:
         """Remove oldest session directories to stay within storage limit."""

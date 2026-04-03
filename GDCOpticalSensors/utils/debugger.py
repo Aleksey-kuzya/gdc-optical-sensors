@@ -1,4 +1,7 @@
 import multiprocessing as mp
+from datetime import datetime
+import json
+from pathlib import Path
 import time
 
 import cv2
@@ -326,6 +329,34 @@ class Sib5xVideoStream:
 class Sib5xVideoRecorder:
     """Video recorder."""
 
+    @staticmethod
+    def _format_ts(ts_ns: int) -> str:
+        return datetime.fromtimestamp(ts_ns / 1e9).strftime("%Y%m%d-%H%M%S")
+
+    @classmethod
+    def _build_chunk_path(
+        cls, session_dir: Path, chunk_start_ns: int, chunk_duration_ns: int
+    ) -> tuple[str, int]:
+        chunk_end_ns = chunk_start_ns + chunk_duration_ns
+        start_s = cls._format_ts(chunk_start_ns)
+        end_s = cls._format_ts(chunk_end_ns)
+        file_path = session_dir / f"{start_s}__{end_s}.mp4"
+        return str(file_path), int(chunk_end_ns)
+
+    @staticmethod
+    def _update_current_session_video_path(
+        base_directory: str, active_video_path: str
+    ) -> None:
+        """Keep current_session.json pointing to the active chunk file."""
+        session_info_path = Path(base_directory) / "current_session.json"
+        if not session_info_path.exists():
+            return
+        with open(session_info_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        payload["video_path"] = active_video_path
+        with open(session_info_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+
     @classmethod
     def loop(
         cls,
@@ -341,24 +372,86 @@ class Sib5xVideoRecorder:
         width = config.kernel.video_input.width
         height = config.kernel.video_input.height
         fps = config.kernel.video_input.dst_fps
+        chunk_rotation_enabled = bool(
+            getattr(config.kernel.video_recording, "chunk_rotation_enabled", True)
+        )
+        chunk_duration_s = int(
+            getattr(config.kernel.video_recording, "chunk_duration_s", 30)
+        )
+        chunk_duration_ns = int(chunk_duration_s * 1_000_000_000)
+        max_storage_size_mb = int(
+            getattr(config.kernel.video_recording, "max_storage_size_mb", 8096)
+        )
+        recorder_debug_logging = bool(
+            getattr(config.kernel.video_recording, "debug_logging", False)
+        )
 
         # Try to get video file path from session info
         session_info = SessionDirectoryManager.get_current_session_info(
             config.kernel.video_recording.output_directory
         )
         video_file_path = session_info.get("video_path")
+        session_dir = (
+            Path(video_file_path).parent
+            if video_file_path
+            else Path(config.kernel.video_recording.output_directory)
+        )
+        session_dir.mkdir(parents=True, exist_ok=True)
+
+        active_chunk_end_ns = 0
+        active_video_path = video_file_path
+
+        if chunk_rotation_enabled:
+            active_video_path, active_chunk_end_ns = cls._build_chunk_path(
+                session_dir=session_dir,
+                chunk_start_ns=time.time_ns(),
+                chunk_duration_ns=chunk_duration_ns,
+            )
+            cleanup_stats = SessionDirectoryManager.cleanup_storage(
+                base_directory=config.kernel.video_recording.output_directory,
+                max_storage_size_mb=max_storage_size_mb,
+                exclude_dirs=[str(session_dir)],
+            )
+            cls._update_current_session_video_path(
+                config.kernel.video_recording.output_directory,
+                active_video_path,
+            )
+            if recorder_debug_logging:
+                logger.info(
+                    (
+                        "Online cleanup before first chunk: removed=%s "
+                        "total_size=%s max_size=%s"
+                    ),
+                    cleanup_stats.get("removed_count", 0),
+                    cleanup_stats.get("total_size_bytes", 0),
+                    cleanup_stats.get("max_size_bytes", 0),
+                )
 
         video_recorder = create_video_recorder(
             width=width,
             height=height,
             dst_fps=fps,
             color_format=config.kernel.video_recording.color_format,
-            output_file_path=video_file_path,
+            output_file_path=active_video_path,
+            debug_logging=recorder_debug_logging,
         )
         video_recorder.open()
+        if recorder_debug_logging:
+            logger.info(
+                (
+                    "Video recorder debug enabled: output=%s fps=%s "
+                    "chunk_rotation=%s chunk_duration_s=%s"
+                ),
+                active_video_path,
+                fps,
+                chunk_rotation_enabled,
+                chunk_duration_s,
+            )
 
         start_event.set()
         start_timestamp = None
+        frames_received = 0
+        last_push_ret = 0
 
         try:
             while not stop_event.is_set():
@@ -374,7 +467,71 @@ class Sib5xVideoRecorder:
                         start_timestamp = data.timestamp_ns
                     pts = data.timestamp_ns - start_timestamp
 
+                    if (
+                        chunk_rotation_enabled
+                        and active_chunk_end_ns > 0
+                        and data.timestamp_ns >= active_chunk_end_ns
+                    ):
+                        video_recorder.close()
+                        active_video_path, active_chunk_end_ns = (
+                            cls._build_chunk_path(
+                                session_dir=session_dir,
+                                chunk_start_ns=active_chunk_end_ns,
+                                chunk_duration_ns=chunk_duration_ns,
+                            )
+                        )
+                        cleanup_stats = SessionDirectoryManager.cleanup_storage(
+                            base_directory=config.kernel.video_recording.output_directory,
+                            max_storage_size_mb=max_storage_size_mb,
+                            exclude_dirs=[str(session_dir)],
+                        )
+                        cls._update_current_session_video_path(
+                            config.kernel.video_recording.output_directory,
+                            active_video_path,
+                        )
+                        video_recorder = create_video_recorder(
+                            width=width,
+                            height=height,
+                            dst_fps=fps,
+                            color_format=config.kernel.video_recording.color_format,
+                            output_file_path=active_video_path,
+                            debug_logging=recorder_debug_logging,
+                        )
+                        video_recorder.open()
+                        if recorder_debug_logging:
+                            logger.info(
+                                (
+                                    "Video recorder rotated: output=%s "
+                                    "cleanup_removed=%s"
+                                ),
+                                active_video_path,
+                                cleanup_stats.get("removed_count", 0),
+                            )
+
                     video_recorder.put_frame((data.frame, pts))
+                    frames_received += 1
+                    last_push_ret = video_recorder.get_last_push_return_code()
+                    if last_push_ret != 0:
+                        logger.warning(
+                            (
+                                "gstshim_push_frame non-zero rc=%s "
+                                "frame_count=%s pts_ns=%s"
+                            ),
+                            last_push_ret,
+                            frames_received,
+                            pts,
+                        )
+                    elif recorder_debug_logging and (
+                        frames_received == 1 or frames_received % 120 == 0
+                    ):
+                        logger.info(
+                            (
+                                "video_recorder progress: frames=%s "
+                                "last_push_ret=%s"
+                            ),
+                            frames_received,
+                            last_push_ret,
+                        )
         except KeyboardInterrupt:
             logger.info("Sib5xVideoRecorder stopping...: KeyboardInterrupt")
         except Exception as e:
@@ -384,6 +541,12 @@ class Sib5xVideoRecorder:
         start_event.clear()
 
         video_recorder.close()
+        if recorder_debug_logging:
+            logger.info(
+                "Video recorder stop: frames=%s last_push_ret=%s",
+                frames_received,
+                last_push_ret,
+            )
 
         logger.info("Sib5xVideoRecorder stopped")
 

@@ -411,6 +411,7 @@ class GstVideoOutputRecorder(VideoOutputBase):
         dst_fps: int,
         color_format: str = "NV12",
         output_file_path: Optional[str] = None,
+        debug_logging: bool = False,
     ):
         super().__init__(name="GstVideoOutputRecorder")
         self._width = width
@@ -418,9 +419,11 @@ class GstVideoOutputRecorder(VideoOutputBase):
         self._dst_fps = dst_fps
         self._color_format = color_format
         self._output_file_path = output_file_path
+        self._debug_logging = bool(debug_logging)
 
         self._lib = None
         self._current_file_path: Optional[str] = None
+        self._last_push_return_code: int = 0
 
     def _open_impl(self):
         lib_path = _find_libgstwrapper()
@@ -477,12 +480,24 @@ class GstVideoOutputRecorder(VideoOutputBase):
 
     def _put_frame_impl(self, frame: np.ndarray):
         frame_ptr = frame[0].ctypes.data_as(C.POINTER(C.c_uint8))
-        self._lib.gstshim_push_frame(
-            frame_ptr,
-            C.c_uint32(frame[0].size),
-            C.c_uint64(frame[1]),
-            C.c_uint64(frame[1]),
+        rc = int(
+            self._lib.gstshim_push_frame(
+                frame_ptr,
+                C.c_uint32(frame[0].size),
+                C.c_uint64(frame[1]),
+                C.c_uint64(frame[1]),
+            )
         )
+        self._last_push_return_code = rc
+        if rc != 0:
+            self.logger.warning(
+                "gstshim_push_frame returned non-zero rc=%s", rc
+            )
+        elif self._debug_logging:
+            self.logger.debug("gstshim_push_frame rc=%s", rc)
+
+    def get_last_push_return_code(self) -> int:
+        return int(self._last_push_return_code)
 
     def _is_opened_impl(self) -> bool:
         return self._lib is not None
@@ -502,6 +517,7 @@ def create_video_recorder(
     dst_fps: int,
     color_format: str = "NV12",
     output_file_path: Optional[str] = None,
+    debug_logging: bool = False,
 ) -> GstVideoOutputRecorder:
     """Create a video recorder.
 
@@ -521,4 +537,5 @@ def create_video_recorder(
         dst_fps=dst_fps,
         color_format=color_format,
         output_file_path=output_file_path,
+        debug_logging=debug_logging,
     )

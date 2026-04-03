@@ -31,6 +31,25 @@ class VideoRecordingConfig(BaseModel):
     output_directory: str = "/media/gdc-optical-sensors/data"
     max_storage_size_mb: int = 8096  # Maximum storage size in MB
     color_format: str = "NV12"
+    chunk_rotation_enabled: bool = Field(
+        default=True,
+        description=(
+            "Включить Python-ротацию файлов записи: каждые "
+            "chunk_duration_s секунд закрывать/открывать новый mp4."
+        ),
+    )
+    chunk_duration_s: int = Field(
+        default=30,
+        ge=1,
+        description="Длительность сегмента записи в секундах.",
+    )
+    debug_logging: bool = Field(
+        default=False,
+        description=(
+            "Включить подробные логи процесса записи видео: старт/стоп, "
+            "счетчик принятых кадров и коды возврата gstshim_push_frame."
+        ),
+    )
 
 
 class VideoStreamConfig(BaseModel):
@@ -1060,7 +1079,7 @@ class CsvLogsConfig(BaseModel):
         ),
     )
     root_dir: str = Field(
-        default="/var/log",
+        default="/opt",
         description=(
             "Корневая директория логов. Будет создана подпапка сервиса и "
             "подпапка с таймстемпом."
@@ -1075,6 +1094,22 @@ class CsvLogsConfig(BaseModel):
     timestamp_format: str = Field(
         default="%Y%m%d_%H%M%S",
         description="Формат timestamp подпапки CSV-логов (strftime).",
+    )
+    max_storage_size_mb: int = Field(
+        default=1024,
+        ge=1,
+        description=(
+            "Максимальный суммарный размер директории CSV-сессий (МБ). "
+            "При превышении выполняется удаление старых сессий."
+        ),
+    )
+    cleanup_check_period_s: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "Период (сек) между проверками лимита размера CSV-сессий "
+            "для онлайн-очистки."
+        ),
     )
     performance_metrics_enabled: bool = Field(
         default=False,

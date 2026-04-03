@@ -1153,7 +1153,7 @@ class Sib5xOpticalFlowLauncher:
         # Stop video record process
         if process_video_record is not None:
             _stop_proc(
-                process_video_record, "video record process", timeout=1.0
+                process_video_record, "video record process", timeout=5.0
             )
 
         # Stop video stream process
