@@ -174,7 +174,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     track: float = Field(
-        default=1.5,
+        default=6.0,
         ge=0.0,
         description=(
             "Вес компонента q_track = tracked_features / target_features. "
@@ -183,7 +183,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     inlier: float = Field(
-        default=2.0,
+        default=3.0,
         ge=0.0,
         description=(
             "Вес компонента q_inlier = inlier_count / flow_vectors_count "
@@ -193,7 +193,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     consistency: float = Field(
-        default=2.0,
+        default=3.0,
         ge=0.0,
         description=(
             "Вес компонента q_consistency (согласованность векторов потока). "
@@ -202,7 +202,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     coverage: float = Field(
-        default=1.25,
+        default=4.0,
         ge=0.0,
         description=(
             "Вес компонента "
@@ -212,7 +212,7 @@ class CompositeQualityWeightsConfig(BaseModel):
         ),
     )
     temporal: float = Field(
-        default=2.25,
+        default=6.0,
         ge=0.0,
         description=(
             "Вес компонента q_temporal (штраф за рывок |Δflow|/dt). "
@@ -225,7 +225,7 @@ class CompositeQualityComponentsConfig(BaseModel):
     """Включение/отключение расчета отдельных компонентов quality."""
 
     illum: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Считать q_illum (освещённость). "
             "False: компонент исключается из q_total."
@@ -469,6 +469,33 @@ class LedBrightnessConfig(BaseModel):
         ge=0,
         le=255,
         description="Верхняя граница Y для нормализации brightness_norm.",
+    )
+    bright_percentile: float = Field(
+        default=90.0,
+        ge=50.0,
+        le=100.0,
+        description=(
+            "Яркий перцентиль Y в ROI (например 90=P90) для учета "
+            "наиболее ярких и контрастных областей."
+        ),
+    )
+    bright_weight: float = Field(
+        default=0.7,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Вес яркого перцентиля в смешанном brightness_norm. "
+            "Выше значение => сильнее влияние ярких зон кадра."
+        ),
+    )
+    median_weight: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Вес медианы ROI в смешанном brightness_norm. "
+            "Служит стабилизатором против одиночных бликов."
+        ),
     )
     ema_alpha: float = Field(
         default=0.2,

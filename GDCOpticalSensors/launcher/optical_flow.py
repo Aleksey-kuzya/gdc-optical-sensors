@@ -483,6 +483,15 @@ def optical_flow_loop(
                     ),
                     y_min=int(getattr(led_brightness_cfg, "y_min", 16)),
                     y_max=int(getattr(led_brightness_cfg, "y_max", 235)),
+                    bright_percentile=float(
+                        getattr(led_brightness_cfg, "bright_percentile", 90.0)
+                    ),
+                    bright_weight=float(
+                        getattr(led_brightness_cfg, "bright_weight", 0.7)
+                    ),
+                    median_weight=float(
+                        getattr(led_brightness_cfg, "median_weight", 0.3)
+                    ),
                 )
                 alpha = float(
                     np.clip(

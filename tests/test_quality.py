@@ -88,6 +88,26 @@ class TestComputeBrightnessNorm:
         )
         assert 0.0 <= q <= 1.0
 
+    def test_bright_percentile_weight_emphasizes_bright_areas(self):
+        frame = make_nv12_frame(32, 32, 32)
+        frame[8:24, 8:24] = 220
+        q_median_only = compute_brightness_norm(
+            frame,
+            height=32,
+            width=32,
+            bright_weight=0.0,
+            median_weight=1.0,
+        )
+        q_bright_only = compute_brightness_norm(
+            frame,
+            height=32,
+            width=32,
+            bright_weight=1.0,
+            median_weight=0.0,
+            bright_percentile=90.0,
+        )
+        assert q_bright_only > q_median_only
+
 
 def test_clamp01_clamps_boundaries():
     assert clamp01(-1.0) == 0.0

@@ -97,12 +97,16 @@ def compute_brightness_norm(
     subsample: int = 2,
     y_min: int = 16,
     y_max: int = 235,
+    bright_percentile: float = 90.0,
+    bright_weight: float = 0.7,
+    median_weight: float = 0.3,
 ) -> float:
     """
-    Вычисляет нормализованную яркость кадра (0..1) по медиане Y-плоскости.
+    Вычисляет нормализованную яркость кадра (0..1) по Y-плоскости.
 
     Это отдельная метрика для прикладной логики (например, LED), не связанная
-    с quality-гейтами optical flow.
+    с quality-гейтами optical flow. Метрика является смешанной:
+    комбинация яркого перцентиля ROI и медианы ROI.
     """
     y_plane = frame_nv12[:height, :width]
 
@@ -114,12 +118,25 @@ def compute_brightness_norm(
     if y_sampled.size == 0:
         return 0.0
 
-    y_med = float(np.median(y_sampled))
     y_lo = float(min(y_min, y_max))
     y_hi = float(max(y_min, y_max))
     if y_hi - y_lo <= 1e-6:
         return 0.0
-    return clamp01((y_med - y_lo) / (y_hi - y_lo))
+
+    y_med = float(np.median(y_sampled))
+    p = float(np.clip(bright_percentile, 50.0, 100.0))
+    y_bright = float(np.percentile(y_sampled, p))
+
+    med_norm = clamp01((y_med - y_lo) / (y_hi - y_lo))
+    bright_norm = clamp01((y_bright - y_lo) / (y_hi - y_lo))
+
+    w_bright = max(0.0, float(bright_weight))
+    w_med = max(0.0, float(median_weight))
+    w_sum = w_bright + w_med
+    if w_sum <= 1e-6:
+        return med_norm
+
+    return clamp01((w_bright * bright_norm + w_med * med_norm) / w_sum)
 
 
 def compute_coverage_ratio(
