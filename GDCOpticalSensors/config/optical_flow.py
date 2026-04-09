@@ -91,13 +91,13 @@ class IlluminationQualityConfig(BaseModel):
     """Параметры оценки освещённости (illum_quality) по NV12 Y-плоскости."""
 
     roi_frac: float = Field(
-        default=0.7,
+        default=0.95,
         ge=0.1,
         le=1.0,
         description="Доля центра кадра (0..1) для анализа освещённости.",
     )
     subsample: int = Field(
-        default=2,
+        default=3,
         ge=1,
         le=16,
         description=(
@@ -393,6 +393,14 @@ class QualityConfig(BaseModel):
             "Константный quality, если enabled=false (и для режима suspend)."
         ),
     )
+    mavlink_force_static_value: bool = Field(
+        default=True,
+        description=(
+            "Принудительно отправлять в MAVLink поле quality из static_value, "
+            "даже если динамический/составной quality включён. "
+            "Внутренний расчёт и CSV-логи quality при этом продолжаются."
+        ),
+    )
 
     ema_alpha: float = Field(
         default=0.2,
@@ -447,13 +455,13 @@ class LedBrightnessConfig(BaseModel):
         ),
     )
     roi_frac: float = Field(
-        default=0.7,
+        default=0.95,
         ge=0.1,
         le=1.0,
         description="Доля центра кадра для оценки яркости.",
     )
     subsample: int = Field(
-        default=2,
+        default=3,
         ge=1,
         le=16,
         description="Субдискретизация яркости (1=без пропуска, 2=каждый 2-й).",
@@ -471,7 +479,7 @@ class LedBrightnessConfig(BaseModel):
         description="Верхняя граница Y для нормализации brightness_norm.",
     )
     bright_percentile: float = Field(
-        default=90.0,
+        default=70.0,
         ge=50.0,
         le=100.0,
         description=(
@@ -480,7 +488,7 @@ class LedBrightnessConfig(BaseModel):
         ),
     )
     bright_weight: float = Field(
-        default=0.7,
+        default=0.6,
         ge=0.0,
         le=1.0,
         description=(
@@ -489,7 +497,7 @@ class LedBrightnessConfig(BaseModel):
         ),
     )
     median_weight: float = Field(
-        default=0.3,
+        default=0.4,
         ge=0.0,
         le=1.0,
         description=(
@@ -498,7 +506,7 @@ class LedBrightnessConfig(BaseModel):
         ),
     )
     ema_alpha: float = Field(
-        default=0.2,
+        default=0.7,
         ge=0.0,
         le=1.0,
         description="EMA alpha для сглаживания brightness_norm.",
@@ -521,7 +529,7 @@ class LedControlConfig(BaseModel):
     beacon_pwm: int = Field(default=18000, ge=0, le=20000)
     beacon_hz: float = Field(default=1.0, ge=0.1, le=20.0)
 
-    auto_pwm_min: int = Field(default=3000, ge=0, le=20000)
+    auto_pwm_min: int = Field(default=1150, ge=0, le=20000)
     auto_pwm_max: int = Field(default=20000, ge=0, le=20000)
     force_off_above_hagl_m: float = Field(
         default=15.0,
@@ -571,19 +579,19 @@ class LedControlConfig(BaseModel):
         description="Target normalized frame brightness for AUTO PI loop.",
     )
     pi_kp: float = Field(
-        default=0.12,
+        default=0.004,
         ge=0.0,
         le=5.0,
         description="Proportional gain of AUTO brightness PI regulator.",
     )
     pi_ki: float = Field(
-        default=0.03,
+        default=0.0015,
         ge=0.0,
         le=5.0,
         description="Integral gain of AUTO brightness PI regulator.",
     )
     pi_integral_limit: float = Field(
-        default=1.2,
+        default=0.05,
         ge=0.0,
         le=20.0,
         description="Absolute clamp limit for AUTO PI integral term.",
@@ -612,7 +620,7 @@ class LedControlConfig(BaseModel):
     illum_timeout_ms: int = Field(default=1000, ge=50)
     keepalive_ms: int = Field(default=500, ge=50)
     mailbox_rate_hz: float = Field(
-        default=15.0,
+        default=25.0,
         ge=1.0,
         le=60.0,
         description=(
@@ -624,7 +632,7 @@ class LedControlConfig(BaseModel):
         default_factory=LedBrightnessConfig
     )
     q_illum_alpha: float = Field(
-        default=0.6,
+        default=0.7,
         ge=0.0,
         le=1.0,
         description="EMA alpha for q_illum smoothing in LED controller.",

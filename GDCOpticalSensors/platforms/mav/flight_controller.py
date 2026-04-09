@@ -104,6 +104,13 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._rangefinder_controller = RangefinderFusionController(
             self._config
         )
+        self._quality_cfg = self._config.kernel.quality
+        self._mavlink_force_static_quality = bool(
+            getattr(self._quality_cfg, "mavlink_force_static_value", False)
+        )
+        self._mavlink_static_quality = int(
+            getattr(self._quality_cfg, "static_value", 245)
+        )
         self._led_cfg = self._config.kernel.led_control
         self._led_enabled: bool = bool(self._led_cfg.enabled)
         self._led_mode_value: int | None = (
@@ -127,6 +134,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._led_fc_mode_last_time_s: float | None = None
         self._led_last_pwm_sent: int | None = None
         self._led_last_send_time_s: float | None = None
+        self._led_mode_switch_reset_pending: bool = False
 
     def open(self):
         """Open the connection to the flight controller."""
@@ -405,6 +413,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         if value != self._led_mode_value:
             self.logger.info("LED mode updated: value=%s", value)
             self._reset_led_pi_state()
+            self._led_mode_switch_reset_pending = True
         self._led_mode_value = value
         self._led_mode_last_time_s = time.monotonic()
 
@@ -436,6 +445,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 self._mode_name_from_value(mapped_mode_value),
             )
             self._reset_led_pi_state()
+            self._led_mode_switch_reset_pending = True
         self._led_mode_value = mapped_mode_value
         self._led_mode_last_time_s = time.monotonic()
 
@@ -574,6 +584,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 self._clip_led_pwm(self._led_cfg.off_pwm),
                 "off",
                 "unknown_mode",
+            )
+        if self._led_mode_switch_reset_pending:
+            self._led_mode_switch_reset_pending = False
+            self._reset_led_pi_state()
+            return (
+                self._clip_led_pwm(self._led_cfg.off_pwm),
+                mode_name,
+                "mode_switch_reset",
             )
 
         if mode_name == "static":
@@ -1223,7 +1241,12 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Process optical flow message."""
         flow_x = int(msg.get_data().flow_x * 100)
         flow_y = int(msg.get_data().flow_y * 100)
-        quality = int(msg.get_data().quality)
+        computed_quality = int(msg.get_data().quality)
+        mavlink_quality = (
+            self._mavlink_static_quality
+            if self._mavlink_force_static_quality
+            else computed_quality
+        )
         # msg.get_timestamp() — time.time_ns() в launcher (системное время, ns)
         frame_entered_ns = msg.get_timestamp()
         time_usec = int(frame_entered_ns / 1000)  # ns → usec для MAVLink
@@ -1241,7 +1264,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
             flow_comp_m_x=0,
             flow_comp_m_y=0,
             ground_distance=0,
-            quality=quality,
+            quality=mavlink_quality,
         )
         self._conn.mav.send(msg_to_mavlink)
 
@@ -1261,7 +1284,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
 
         self._last_optical_flow_x = flow_x
         self._last_optical_flow_y = flow_y
-        self._last_optical_flow_quality = quality
+        self._last_optical_flow_quality = mavlink_quality
         self._last_optical_flow_time_usec = time_usec
         self._last_optical_flow_sent_monotonic_s = time.monotonic()
 

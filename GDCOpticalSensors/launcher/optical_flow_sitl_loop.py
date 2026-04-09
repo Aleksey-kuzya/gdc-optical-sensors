@@ -155,6 +155,10 @@ def optical_flow_loop(
         fps = config.video_input.dst_fps
     video_input.open()
     qcfg = config.quality
+    mavlink_force_static_quality = bool(
+        getattr(qcfg, "mavlink_force_static_value", False)
+    )
+    mavlink_static_quality = int(getattr(qcfg, "static_value", 245))
 
     # When video stream/recording is disabled in simulation mode, we can
     # render grayscale directly and skip the BGR->NV12->Gray roundtrip.
@@ -199,6 +203,11 @@ def optical_flow_loop(
     prev_pitch_vector: float | None = None
     last_quality_breakdown = {
         "quality": static_quality,
+        "mav_sent_quality": (
+            mavlink_static_quality
+            if mavlink_force_static_quality
+            else static_quality
+        ),
         "q_total": float(static_quality) / 255.0,
         "q_total_raw": float(static_quality) / 255.0,
         "q_illum": float(static_quality) / 255.0,
@@ -598,9 +607,15 @@ def optical_flow_loop(
 
             prev_roll_vector = roll_vector
             prev_pitch_vector = pitch_vector
+            mav_sent_quality = (
+                mavlink_static_quality
+                if mavlink_force_static_quality
+                else int(quality)
+            )
             last_quality_breakdown.update(
                 {
                     "quality": int(quality),
+                    "mav_sent_quality": int(mav_sent_quality),
                     "q_total": float(q_total),
                     "q_total_raw": float(q_total_raw),
                     "q_illum": float(q_illum),
