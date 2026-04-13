@@ -751,6 +751,27 @@ class OpticalFlow:
         self.pitch_vector = 0.0
         self.divergence = 0.0  # Vertical flow estimate (expansion/contraction)
         self._image_shape: Optional[Tuple[int, int]] = None
+        self._flow_model_metrics: Dict[str, Any] = {
+            "model_type": "legacy_mean",
+            "a_x": 0.0,
+            "a_y": 0.0,
+            "t_x": 0.0,
+            "t_y": 0.0,
+            "s": 0.0,
+            "omega": 0.0,
+            "foe_x": None,
+            "foe_y": None,
+            "fit_rmse": 0.0,
+            "fit_inlier_ratio": 0.0,
+            "mode": "legacy",
+            "fallback_used": False,
+        }
+        self._flow_model_compare_metrics: Dict[str, Any] = {
+            "legacy_mean": None,
+            "similarity": None,
+        }
+        self._foe_prev: Optional[Tuple[float, float]] = None
+        self._s_prev: Optional[float] = None
 
         # Helpers
         self.flow_history = FlowHistory(
@@ -809,6 +830,8 @@ class OpticalFlow:
             self.feature_tracker.tracking_state.value
         )
         self._last_kernel_timings["exit_reason"] = "unknown"
+        self._last_kernel_timings["flow_model_type"] = "legacy_mean"
+        self._last_kernel_timings["flow_model_fallback"] = 0
         # Метрики трекинга/инлаеров за последний кадр (для составного quality)
         self._last_tracking_quality = {
             "features_candidate_count": 0,
@@ -819,6 +842,11 @@ class OpticalFlow:
             "consistency_score": 0.0,
             "flow_spread_std": 0.0,
             "flow_mean_abs": 0.0,
+            "flow_model_type": "legacy_mean",
+            "flow_model_rmse": 0.0,
+            "flow_model_inlier_ratio": 0.0,
+            "flow_model_compare_legacy_available": 0,
+            "flow_model_compare_similarity_available": 0,
         }
 
     def _update_prev_frame(self, ctx: ProcessFrameContext) -> float:
@@ -1111,10 +1139,12 @@ class OpticalFlow:
             f"flow_vectors shape={ctx.flow_vectors.shape}"
         )
 
-        # Filter outliers and compute weighted average
+        # Filter outliers and compute weighted average/model fit
         self._last_kernel_timings["filter_start_ns"] = time.time_ns()
-        flow_x, flow_y, filter_stats = self._filter_outliers_and_average(
-            ctx.flow_vectors, ctx.good_errors
+        flow_x, flow_y, filter_stats = self._aggregate_flow_vectors(
+            ctx.good_old,
+            ctx.flow_vectors,
+            ctx.good_errors,
         )
         self._last_tracking_quality.update(filter_stats)
         self._last_kernel_timings["filter_end_ns"] = time.time_ns()
@@ -1159,6 +1189,655 @@ class OpticalFlow:
         self._last_kernel_timings["exit_reason"] = "ok"
         self._last_kernel_timings["process_end_ns"] = time.time_ns()
         return ctx.good_new, flow_vectors_x, flow_vectors_y, ctx.dt
+
+    def _resolve_flow_model_type(self) -> str:
+        """Resolve active flow aggregation model with safe fallbacks."""
+        flow_model_cfg = getattr(self.config, "flow_model", None)
+        if flow_model_cfg is None:
+            return "legacy_mean"
+        if not bool(getattr(flow_model_cfg, "enabled", False)):
+            return "legacy_mean"
+        model_type = str(getattr(flow_model_cfg, "type", "legacy_mean"))
+        return model_type if model_type in ("legacy_mean", "similarity") else "legacy_mean"
+
+    def _build_legacy_eval(
+        self, flow_vectors: np.ndarray, good_errors: np.ndarray
+    ) -> Dict[str, Any]:
+        flow_x, flow_y, stats = self._filter_outliers_and_average(
+            flow_vectors, good_errors
+        )
+        metrics = {
+            "model_type": "legacy_mean",
+            "a_x": float(flow_x),
+            "a_y": float(flow_y),
+            "t_x": float(flow_x),
+            "t_y": float(flow_y),
+            "s": 0.0,
+            "omega": 0.0,
+            "foe_x": None,
+            "foe_y": None,
+            "fit_rmse": 0.0,
+            "fit_inlier_ratio": float(stats.get("inlier_ratio", 0.0)),
+            "mode": "legacy",
+            "fallback_used": False,
+        }
+        return {
+            "success": True,
+            "flow_x": float(flow_x),
+            "flow_y": float(flow_y),
+            "stats": {
+                **stats,
+                "flow_model_type": "legacy_mean",
+                "flow_model_rmse": 0.0,
+                "flow_model_inlier_ratio": float(
+                    stats.get("inlier_ratio", 0.0)
+                ),
+            },
+            "metrics": metrics,
+        }
+
+    def _build_similarity_eval(
+        self,
+        good_old: np.ndarray,
+        flow_vectors: np.ndarray,
+        good_errors: np.ndarray,
+    ) -> Dict[str, Any]:
+        fit = self._fit_similarity_model(good_old, flow_vectors, good_errors)
+        if not fit["success"]:
+            return {"success": False}
+        metrics = {
+            "model_type": "similarity",
+            "a_x": float(fit["t_x"]),
+            "a_y": float(fit["t_y"]),
+            "t_x": float(fit["t_x"]),
+            "t_y": float(fit["t_y"]),
+            "s": float(fit["s"]),
+            "omega": float(fit["omega"]),
+            "foe_x": fit["foe_x"],
+            "foe_y": fit["foe_y"],
+            "fit_rmse": float(fit["fit_rmse"]),
+            "fit_inlier_ratio": float(fit["fit_inlier_ratio"]),
+            "mode": str(fit.get("mode", "unknown")),
+            "fallback_used": False,
+        }
+        return {
+            "success": True,
+            "flow_x": float(fit["t_x"]),
+            "flow_y": float(fit["t_y"]),
+            "stats": {
+                "inlier_count": int(fit["inlier_count"]),
+                "inlier_ratio": float(fit["fit_inlier_ratio"]),
+                "consistency_score": float(fit["consistency_score"]),
+                "flow_spread_std": float(fit["flow_spread_std"]),
+                "flow_mean_abs": float(fit["flow_mean_abs"]),
+                "flow_model_type": "similarity",
+                "flow_model_rmse": float(fit["fit_rmse"]),
+                "flow_model_inlier_ratio": float(fit["fit_inlier_ratio"]),
+                "flow_model_mode": str(fit.get("mode", "unknown")),
+            },
+            "metrics": metrics,
+        }
+
+    def _evaluate_model(
+        self,
+        model_type: str,
+        good_old: np.ndarray,
+        flow_vectors: np.ndarray,
+        good_errors: np.ndarray,
+    ) -> Dict[str, Any]:
+        if model_type == "similarity":
+            return self._build_similarity_eval(
+                good_old, flow_vectors, good_errors
+            )
+        return self._build_legacy_eval(flow_vectors, good_errors)
+
+    def _aggregate_flow_vectors(
+        self,
+        good_old: np.ndarray,
+        flow_vectors: np.ndarray,
+        good_errors: np.ndarray,
+    ) -> Tuple[float, float, Dict[str, Any]]:
+        """Aggregate sparse flow vectors via configured model."""
+        if self._last_kernel_timings is None:
+            self._last_kernel_timings = {}
+        self._flow_model_compare_metrics = {
+            "legacy_mean": None,
+            "similarity": None,
+        }
+        active_type = self._resolve_flow_model_type()
+        active_eval = self._evaluate_model(
+            active_type, good_old, flow_vectors, good_errors
+        )
+        if not active_eval.get("success", False):
+            active_eval = self._evaluate_model(
+                "legacy_mean", good_old, flow_vectors, good_errors
+            )
+            active_eval["metrics"]["fallback_used"] = active_type == "similarity"
+
+        self._flow_model_metrics.update(active_eval["metrics"])
+        self._last_kernel_timings["flow_model_type"] = str(
+            active_eval["metrics"].get("model_type", "legacy_mean")
+        )
+        self._last_kernel_timings["flow_model_fallback"] = int(
+            bool(active_eval["metrics"].get("fallback_used", False))
+        )
+
+        compare_cfg = getattr(getattr(self.config, "flow_model", None), "compare", None)
+        compare_enabled = bool(getattr(compare_cfg, "enabled", False))
+        want_legacy = compare_enabled and bool(
+            getattr(compare_cfg, "compute_legacy", False)
+        )
+        want_similarity = compare_enabled and bool(
+            getattr(compare_cfg, "compute_similarity", False)
+        )
+
+        active_model_type = str(active_eval["metrics"].get("model_type", "legacy_mean"))
+        self._flow_model_compare_metrics[active_model_type] = dict(
+            active_eval["metrics"]
+        )
+
+        if want_legacy and active_model_type != "legacy_mean":
+            legacy_eval = self._evaluate_model(
+                "legacy_mean", good_old, flow_vectors, good_errors
+            )
+            if legacy_eval.get("success", False):
+                self._flow_model_compare_metrics["legacy_mean"] = dict(
+                    legacy_eval["metrics"]
+                )
+        if want_similarity and active_model_type != "similarity":
+            similarity_eval = self._evaluate_model(
+                "similarity", good_old, flow_vectors, good_errors
+            )
+            if similarity_eval.get("success", False):
+                self._flow_model_compare_metrics["similarity"] = dict(
+                    similarity_eval["metrics"]
+                )
+
+        active_stats = dict(active_eval["stats"])
+        active_stats["flow_model_compare_legacy_available"] = int(
+            self._flow_model_compare_metrics["legacy_mean"] is not None
+        )
+        active_stats["flow_model_compare_similarity_available"] = int(
+            self._flow_model_compare_metrics["similarity"] is not None
+        )
+        return (
+            float(active_eval["flow_x"]),
+            float(active_eval["flow_y"]),
+            active_stats,
+        )
+
+    def _flow_model_center(self, points: np.ndarray) -> Tuple[float, float]:
+        """Return center for model diagnostics and FOE conversion."""
+        flow_model_cfg = getattr(self.config, "flow_model", None)
+        center_mode = str(
+            getattr(flow_model_cfg, "center_mode", "image_center")
+        )
+        if center_mode not in ("image_center", "principal_point"):
+            center_mode = "image_center"
+        if self._image_shape is not None:
+            h, w = self._image_shape
+            # principal_point currently mapped to image center unless
+            # calibrated intrinsics are added to config.
+            return float(w) / 2.0, float(h) / 2.0
+        # Safe fallback if frame size is unknown.
+        pts = points.reshape(-1, 2)
+        return float(np.mean(pts[:, 0])), float(np.mean(pts[:, 1]))
+
+    def _predict_similarity_components(
+        self,
+        points: np.ndarray,
+        t_x: float,
+        t_y: float,
+        s: float,
+        foe_x: float,
+        foe_y: float,
+        omega: float = 0.0,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        x = points[:, 0] - foe_x
+        y = points[:, 1] - foe_y
+        u_pred = t_x + s * x - omega * y
+        v_pred = t_y + s * y + omega * x
+        return u_pred, v_pred
+
+    def _build_trimmed_mask(
+        self, residual_norm: np.ndarray, keep_ratio: float
+    ) -> np.ndarray:
+        n = int(len(residual_norm))
+        if n == 0 or keep_ratio >= 1.0:
+            return np.ones((n,), dtype=bool)
+        keep_count = int(max(4, np.floor(float(n) * keep_ratio)))
+        keep_count = min(keep_count, n)
+        if keep_count >= n:
+            return np.ones((n,), dtype=bool)
+        kth = np.partition(residual_norm, keep_count - 1)[keep_count - 1]
+        return residual_norm <= kth
+
+    def _solve_linear_fixed_foe(
+        self,
+        points: np.ndarray,
+        flows: np.ndarray,
+        base_weights: np.ndarray,
+        foe_x: float,
+        foe_y: float,
+        robust_enabled: bool,
+        robust_iters: int,
+        huber_delta: float,
+        trim_keep_ratio: float,
+        s_prior: Optional[float],
+        lambda_s_temporal: float,
+        fit_omega: bool,
+    ) -> Dict[str, Any]:
+        n = int(len(points))
+        u = flows[:, 0]
+        v = flows[:, 1]
+        x = points[:, 0] - foe_x
+        y = points[:, 1] - foe_y
+
+        n_params = 4 if fit_omega else 3
+        A = np.zeros((2 * n, n_params), dtype=np.float64)
+        b = np.zeros((2 * n,), dtype=np.float64)
+        A[0::2, 0] = 1.0
+        A[1::2, 1] = 1.0
+        A[0::2, 2] = x
+        A[1::2, 2] = y
+        if fit_omega:
+            A[0::2, 3] = -y
+            A[1::2, 3] = x
+        b[0::2] = u
+        b[1::2] = v
+
+        point_robust = np.ones((n,), dtype=np.float64)
+        trim_mask = np.ones((n,), dtype=bool)
+        params = np.zeros((n_params,), dtype=np.float64)
+
+        total_iters = max(1, robust_iters if robust_enabled else 1)
+        for _ in range(total_iters):
+            point_weights = base_weights * point_robust * trim_mask.astype(
+                np.float64
+            )
+            point_weights = np.clip(point_weights, 1e-6, 1e9)
+            w_eq = np.repeat(point_weights, 2)
+            sw = np.sqrt(w_eq)
+            Aw = A * sw[:, np.newaxis]
+            bw = b * sw
+
+            if (
+                lambda_s_temporal > 0.0
+                and s_prior is not None
+                and np.isfinite(s_prior)
+            ):
+                prior_row = np.zeros((1, n_params), dtype=np.float64)
+                prior_row[0, 2] = np.sqrt(lambda_s_temporal)
+                Aw = np.vstack([Aw, prior_row])
+                bw = np.concatenate(
+                    [bw, [np.sqrt(lambda_s_temporal) * float(s_prior)]]
+                )
+
+            try:
+                params_candidate, _res, rank, _sing = np.linalg.lstsq(
+                    Aw, bw, rcond=None
+                )
+            except np.linalg.LinAlgError:
+                return {"success": False}
+
+            if rank < n_params or not np.all(np.isfinite(params_candidate)):
+                return {"success": False}
+            params = params_candidate
+
+            omega = float(params[3]) if fit_omega else 0.0
+            u_pred, v_pred = self._predict_similarity_components(
+                points=points,
+                t_x=float(params[0]),
+                t_y=float(params[1]),
+                s=float(params[2]),
+                foe_x=foe_x,
+                foe_y=foe_y,
+                omega=omega,
+            )
+            res_u = u_pred - u
+            res_v = v_pred - v
+            res_norm = np.sqrt(res_u * res_u + res_v * res_v)
+            trim_mask = self._build_trimmed_mask(res_norm, trim_keep_ratio)
+
+            if not robust_enabled or huber_delta <= 0.0:
+                continue
+            point_robust = np.ones_like(res_norm)
+            hi = res_norm > huber_delta
+            point_robust[hi] = huber_delta / (res_norm[hi] + 1e-9)
+            point_robust = np.clip(point_robust, 1e-3, 1.0)
+
+        inlier_count = int(np.sum(trim_mask))
+        return {
+            "success": inlier_count >= max(4, n_params),
+            "params": params,
+            "trim_mask": trim_mask,
+            "point_robust": point_robust,
+        }
+
+    def _fit_similarity_model(
+        self,
+        good_old: np.ndarray,
+        flow_vectors: np.ndarray,
+        good_errors: np.ndarray,
+    ) -> Dict[str, Any]:
+        """Fit constrained-FOE similarity model with lightweight refinement."""
+        points = good_old.reshape(-1, 2).astype(np.float64, copy=False)
+        flows = flow_vectors.reshape(-1, 2).astype(np.float64, copy=False)
+        errors = good_errors.ravel().astype(np.float64, copy=False)
+        n = int(len(points))
+
+        flow_model_cfg = getattr(self.config, "flow_model", None)
+        min_points = int(getattr(flow_model_cfg, "min_points", 8))
+        if n < max(4, min_points):
+            return {"success": False}
+
+        cx, cy = self._flow_model_center(points)
+
+        base_weights = 1.0 / (errors + 1e-6)
+        base_weights = np.clip(base_weights, 1e-3, 1e6)
+
+        robust_cfg = getattr(flow_model_cfg, "robust", None)
+        robust_enabled = bool(getattr(robust_cfg, "enabled", True))
+        robust_method = str(getattr(robust_cfg, "method", "irls_huber"))
+        robust_iters = int(getattr(robust_cfg, "irls_iters", 2))
+        huber_delta = float(getattr(robust_cfg, "huber_delta", 1.5))
+        trim_keep_ratio = float(getattr(robust_cfg, "trim_keep_ratio", 0.85))
+
+        constrained_cfg = getattr(flow_model_cfg, "constrained_foe", None)
+        constrained_enabled = bool(
+            getattr(constrained_cfg, "enabled", False)
+        )
+        lambda_center = float(getattr(constrained_cfg, "lambda_center", 0.02))
+        lambda_prev = float(getattr(constrained_cfg, "lambda_prev", 0.08))
+        lambda_s_temporal = float(
+            getattr(constrained_cfg, "lambda_s_temporal", 0.03)
+        )
+        max_foe_step_px = float(
+            getattr(constrained_cfg, "max_foe_step_px", 15.0)
+        )
+        gn_iters = int(getattr(constrained_cfg, "gn_iters", 1))
+
+        obs_cfg = getattr(flow_model_cfg, "observability", None)
+        s_observable_min = float(getattr(obs_cfg, "s_observable_min", 0.002))
+        inlier_ratio_min = float(getattr(obs_cfg, "inlier_ratio_min", 0.35))
+
+        slope_cfg = getattr(flow_model_cfg, "slope", None)
+        slope_enabled = bool(getattr(slope_cfg, "enabled", True))
+        include_omega = bool(getattr(slope_cfg, "include_omega", True))
+        min_inliers_for_omega = int(
+            getattr(slope_cfg, "min_inliers_for_omega", 20)
+        )
+
+        if robust_method == "none":
+            robust_enabled = False
+
+        # Step-1: FOE fixed to center/principal point.
+        step1 = self._solve_linear_fixed_foe(
+            points=points,
+            flows=flows,
+            base_weights=base_weights,
+            foe_x=float(cx),
+            foe_y=float(cy),
+            robust_enabled=robust_enabled,
+            robust_iters=robust_iters,
+            huber_delta=huber_delta,
+            trim_keep_ratio=trim_keep_ratio,
+            s_prior=self._s_prev,
+            lambda_s_temporal=lambda_s_temporal,
+            fit_omega=False,
+        )
+        if not step1.get("success", False):
+            return {"success": False}
+
+        params_step1 = step1["params"]
+        t_x = float(params_step1[0])
+        t_y = float(params_step1[1])
+        s = float(params_step1[2])
+        omega = 0.0
+
+        trim_mask = step1["trim_mask"]
+        u_meas = flows[:, 0]
+        v_meas = flows[:, 1]
+        u_pred, v_pred = self._predict_similarity_components(
+            points=points,
+            t_x=t_x,
+            t_y=t_y,
+            s=s,
+            foe_x=float(cx),
+            foe_y=float(cy),
+            omega=0.0,
+        )
+        res_u = u_pred - u_meas
+        res_v = v_pred - v_meas
+        res_norm = np.sqrt(res_u * res_u + res_v * res_v)
+        inlier_ratio_step1 = float(np.sum(trim_mask)) / float(n)
+
+        mode = "cruise"
+        foe_x = float(cx)
+        foe_y = float(cy)
+
+        # Step-2 observability switch: cruise vs descent/transition.
+        step2_enabled = bool(
+            constrained_enabled
+            and gn_iters > 0
+            and abs(s) >= s_observable_min
+            and inlier_ratio_step1 >= inlier_ratio_min
+        )
+
+        if step2_enabled:
+            mode = "descent_transition"
+            if self._foe_prev is not None:
+                foe_x = float(self._foe_prev[0])
+                foe_y = float(self._foe_prev[1])
+
+            gn_point_robust = np.ones((n,), dtype=np.float64)
+            for _ in range(max(1, gn_iters)):
+                u_pred, v_pred = self._predict_similarity_components(
+                    points=points,
+                    t_x=t_x,
+                    t_y=t_y,
+                    s=s,
+                    foe_x=foe_x,
+                    foe_y=foe_y,
+                    omega=0.0,
+                )
+                res_u = u_pred - u_meas
+                res_v = v_pred - v_meas
+                res_norm = np.sqrt(res_u * res_u + res_v * res_v)
+                trim_mask = self._build_trimmed_mask(res_norm, trim_keep_ratio)
+
+                if robust_enabled and huber_delta > 0.0:
+                    gn_point_robust = np.ones_like(res_norm)
+                    hi = res_norm > huber_delta
+                    gn_point_robust[hi] = huber_delta / (res_norm[hi] + 1e-9)
+                    gn_point_robust = np.clip(gn_point_robust, 1e-3, 1.0)
+                else:
+                    gn_point_robust = np.ones_like(res_norm)
+
+                point_weights = (
+                    base_weights
+                    * gn_point_robust
+                    * trim_mask.astype(np.float64)
+                )
+                point_weights = np.clip(point_weights, 1e-6, 1e9)
+
+                J = np.zeros((2 * n, 5), dtype=np.float64)
+                r = np.zeros((2 * n,), dtype=np.float64)
+                dx = points[:, 0] - foe_x
+                dy = points[:, 1] - foe_y
+
+                J[0::2, 0] = 1.0
+                J[1::2, 1] = 1.0
+                J[0::2, 2] = dx
+                J[1::2, 2] = dy
+                J[0::2, 3] = -s
+                J[1::2, 4] = -s
+                r[0::2] = res_u
+                r[1::2] = res_v
+
+                sw = np.sqrt(np.repeat(point_weights, 2))
+                Jw = J * sw[:, np.newaxis]
+                rw = r * sw
+
+                extra_rows = []
+                extra_rhs = []
+                if lambda_center > 0.0:
+                    row_fx = np.array([0.0, 0.0, 0.0, np.sqrt(lambda_center), 0.0])
+                    row_fy = np.array([0.0, 0.0, 0.0, 0.0, np.sqrt(lambda_center)])
+                    extra_rows.extend([row_fx, row_fy])
+                    extra_rhs.extend(
+                        [
+                            -np.sqrt(lambda_center) * (foe_x - cx),
+                            -np.sqrt(lambda_center) * (foe_y - cy),
+                        ]
+                    )
+                if lambda_prev > 0.0 and self._foe_prev is not None:
+                    pfx, pfy = self._foe_prev
+                    row_fx = np.array([0.0, 0.0, 0.0, np.sqrt(lambda_prev), 0.0])
+                    row_fy = np.array([0.0, 0.0, 0.0, 0.0, np.sqrt(lambda_prev)])
+                    extra_rows.extend([row_fx, row_fy])
+                    extra_rhs.extend(
+                        [
+                            -np.sqrt(lambda_prev) * (foe_x - float(pfx)),
+                            -np.sqrt(lambda_prev) * (foe_y - float(pfy)),
+                        ]
+                    )
+                if (
+                    lambda_s_temporal > 0.0
+                    and self._s_prev is not None
+                    and np.isfinite(self._s_prev)
+                ):
+                    row_s = np.array(
+                        [0.0, 0.0, np.sqrt(lambda_s_temporal), 0.0, 0.0]
+                    )
+                    extra_rows.append(row_s)
+                    extra_rhs.append(
+                        -np.sqrt(lambda_s_temporal) * (s - float(self._s_prev))
+                    )
+
+                if extra_rows:
+                    Jw = np.vstack([Jw, np.asarray(extra_rows, dtype=np.float64)])
+                    rw = np.concatenate([rw, np.asarray(extra_rhs, dtype=np.float64)])
+
+                try:
+                    delta, _res, rank, _sing = np.linalg.lstsq(
+                        Jw, -rw, rcond=None
+                    )
+                except np.linalg.LinAlgError:
+                    break
+                if rank < 5 or not np.all(np.isfinite(delta)):
+                    break
+
+                d_foe = np.array([delta[3], delta[4]], dtype=np.float64)
+                d_foe_norm = float(np.linalg.norm(d_foe))
+                if max_foe_step_px > 0.0 and d_foe_norm > max_foe_step_px:
+                    d_foe *= max_foe_step_px / (d_foe_norm + 1e-9)
+                    delta[3] = d_foe[0]
+                    delta[4] = d_foe[1]
+
+                t_x += float(delta[0])
+                t_y += float(delta[1])
+                s += float(delta[2])
+                foe_x += float(delta[3])
+                foe_y += float(delta[4])
+        else:
+            # Cruise mode: keep FOE frozen to previous estimate if available.
+            if constrained_enabled and self._foe_prev is not None:
+                foe_x = float(self._foe_prev[0])
+                foe_y = float(self._foe_prev[1])
+                cruise_refit = self._solve_linear_fixed_foe(
+                    points=points,
+                    flows=flows,
+                    base_weights=base_weights,
+                    foe_x=foe_x,
+                    foe_y=foe_y,
+                    robust_enabled=robust_enabled,
+                    robust_iters=robust_iters,
+                    huber_delta=huber_delta,
+                    trim_keep_ratio=trim_keep_ratio,
+                    s_prior=self._s_prev,
+                    lambda_s_temporal=lambda_s_temporal,
+                    fit_omega=False,
+                )
+                if cruise_refit.get("success", False):
+                    params_cruise = cruise_refit["params"]
+                    t_x = float(params_cruise[0])
+                    t_y = float(params_cruise[1])
+                    s = float(params_cruise[2])
+
+        # Optional lightweight slope correction (omega) with fixed FOE.
+        if slope_enabled and include_omega:
+            omega_refit = self._solve_linear_fixed_foe(
+                points=points,
+                flows=flows,
+                base_weights=base_weights,
+                foe_x=foe_x,
+                foe_y=foe_y,
+                robust_enabled=robust_enabled,
+                robust_iters=max(1, robust_iters - 1),
+                huber_delta=huber_delta,
+                trim_keep_ratio=trim_keep_ratio,
+                s_prior=s,
+                lambda_s_temporal=lambda_s_temporal,
+                fit_omega=True,
+            )
+            if omega_refit.get("success", False):
+                inliers_omega = int(np.sum(omega_refit["trim_mask"]))
+                if inliers_omega >= min_inliers_for_omega:
+                    params_omega = omega_refit["params"]
+                    t_x = float(params_omega[0])
+                    t_y = float(params_omega[1])
+                    s = float(params_omega[2])
+                    omega = float(params_omega[3])
+
+        u_pred, v_pred = self._predict_similarity_components(
+            points=points,
+            t_x=t_x,
+            t_y=t_y,
+            s=s,
+            foe_x=foe_x,
+            foe_y=foe_y,
+            omega=omega,
+        )
+        res_u = u_pred - u_meas
+        res_v = v_pred - v_meas
+        res_norm = np.sqrt(res_u * res_u + res_v * res_v)
+        trim_mask = self._build_trimmed_mask(res_norm, trim_keep_ratio)
+        fit_rmse = float(np.sqrt(np.mean((res_norm[trim_mask]) ** 2)))
+        inlier_mask = trim_mask & (res_norm <= max(huber_delta, 1e-6))
+        inlier_count = int(np.sum(inlier_mask))
+        fit_inlier_ratio = float(inlier_count) / float(n) if n > 0 else 0.0
+
+        flow_spread_std = float(np.std(res_norm[trim_mask]))
+        flow_mean_abs = float(np.sqrt(t_x * t_x + t_y * t_y))
+        consistency_score = 1.0 - (flow_spread_std / (flow_mean_abs + 1e-3))
+        consistency_score = float(np.clip(consistency_score, 0.0, 1.0))
+
+        if constrained_enabled:
+            self._foe_prev = (float(foe_x), float(foe_y))
+            self._s_prev = float(s)
+
+        a_x = float(t_x - s * foe_x)
+        a_y = float(t_y - s * foe_y)
+
+        return {
+            "success": True,
+            "t_x": float(t_x),
+            "t_y": float(t_y),
+            "a_x": a_x,
+            "a_y": a_y,
+            "s": float(s),
+            "omega": float(omega),
+            "foe_x": float(foe_x),
+            "foe_y": float(foe_y),
+            "fit_rmse": fit_rmse,
+            "fit_inlier_ratio": fit_inlier_ratio,
+            "inlier_count": inlier_count,
+            "consistency_score": consistency_score,
+            "flow_spread_std": flow_spread_std,
+            "flow_mean_abs": flow_mean_abs,
+            "mode": mode,
+        }
 
     def _filter_outliers_and_average(
         self, flow_vectors: np.ndarray, good_errors: np.ndarray
@@ -1303,6 +1982,27 @@ class OpticalFlow:
         self.roll_vector = 0.0
         self.pitch_vector = 0.0
         self.divergence = 0.0
+        self._flow_model_metrics = {
+            "model_type": "legacy_mean",
+            "a_x": 0.0,
+            "a_y": 0.0,
+            "t_x": 0.0,
+            "t_y": 0.0,
+            "s": 0.0,
+            "omega": 0.0,
+            "foe_x": None,
+            "foe_y": None,
+            "fit_rmse": 0.0,
+            "fit_inlier_ratio": 0.0,
+            "mode": "legacy",
+            "fallback_used": False,
+        }
+        self._flow_model_compare_metrics = {
+            "legacy_mean": None,
+            "similarity": None,
+        }
+        self._foe_prev = None
+        self._s_prev = None
 
     def reset_feature_tracking(self):
         """Full reset: features, history, failures."""
@@ -1321,6 +2021,17 @@ class OpticalFlow:
     def get_divergence(self) -> float:
         """Get last computed flow divergence (vertical motion estimate)."""
         return self.divergence
+
+    def get_flow_model_metrics(self) -> Dict[str, Any]:
+        """Get last fitted flow-model diagnostics."""
+        return dict(self._flow_model_metrics)
+
+    def get_flow_model_compare_metrics(self) -> Dict[str, Any]:
+        """Get last shadow/parallel model diagnostics."""
+        out: Dict[str, Any] = {}
+        for key, value in self._flow_model_compare_metrics.items():
+            out[key] = dict(value) if isinstance(value, dict) else None
+        return out
 
     def set_amplification_factor(self, factor: float):
         """Set flow amplification factor."""

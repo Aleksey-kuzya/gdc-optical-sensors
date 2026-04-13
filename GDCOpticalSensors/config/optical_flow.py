@@ -844,6 +844,198 @@ class FallbackConfig(BaseModel):
     )
 
 
+class FlowModelRobustConfig(BaseModel):
+    """Robust fitting settings for optical-flow model estimation."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Enable robust reweighting for flow model fit.",
+    )
+    method: str = Field(
+        default="irls_huber",
+        description="Robust fitting method: 'irls_huber' or 'none'.",
+    )
+    irls_iters: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        description="Number of IRLS iterations for robust fit.",
+    )
+    huber_delta: float = Field(
+        default=1.2,
+        ge=0.01,
+        description="Huber threshold in pixels/frame for IRLS weights.",
+    )
+    trim_keep_ratio: float = Field(
+        default=0.8,
+        ge=0.1,
+        le=1.0,
+        description="Keep this fraction of lowest residual points.",
+    )
+
+
+class FlowModelCompareConfig(BaseModel):
+    """Shadow/parallel model calculation and CSV logging options."""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable parallel calculation of additional flow models for "
+            "in-flight comparison."
+        ),
+    )
+    compute_legacy: bool = Field(
+        default=False,
+        description=(
+            "Compute legacy_mean model in parallel (if not active model)."
+        ),
+    )
+    compute_similarity: bool = Field(
+        default=False,
+        description=(
+            "Compute similarity model in parallel (if not active model)."
+        ),
+    )
+    log_legacy_csv: bool = Field(
+        default=False,
+        description="Write legacy_mean comparison metrics to flow_vectors CSV.",
+    )
+    log_similarity_csv: bool = Field(
+        default=False,
+        description="Write similarity comparison metrics to flow_vectors CSV.",
+    )
+
+
+class FlowModelConstrainedFoeConfig(BaseModel):
+    """Constrained-FOE two-step solver settings."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable constrained FOE solver to estimate tx/ty directly."
+        ),
+    )
+    lambda_center: float = Field(
+        default=0.03,
+        ge=0.0,
+        description="Regularization weight for ||foe-center||^2.",
+    )
+    lambda_prev: float = Field(
+        default=0.12,
+        ge=0.0,
+        description="Regularization weight for ||foe-foe_prev||^2.",
+    )
+    lambda_s_temporal: float = Field(
+        default=0.08,
+        ge=0.0,
+        description="Soft temporal prior weight for scale s.",
+    )
+    max_foe_step_px: float = Field(
+        default=8.0,
+        ge=0.0,
+        description="Maximum FOE displacement per frame (pixels).",
+    )
+    gn_iters: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Gauss-Newton refinement iterations after WLS init.",
+    )
+
+
+class FlowModelObservabilityConfig(BaseModel):
+    """Observability gates for switching cruise/descent behaviour."""
+
+    s_observable_min: float = Field(
+        default=0.0012,
+        ge=0.0,
+        description=(
+            "Minimum |s| to allow FOE release and GN refinement."
+        ),
+    )
+    inlier_ratio_min: float = Field(
+        default=0.45,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum inlier ratio required for descent/transition mode."
+        ),
+    )
+
+
+class FlowModelSlopeConfig(BaseModel):
+    """Lightweight slope correction settings."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Enable lightweight slope correction in similarity model."
+        ),
+    )
+    include_omega: bool = Field(
+        default=True,
+        description=(
+            "Estimate in-plane rotation omega when inliers are sufficient."
+        ),
+    )
+    min_inliers_for_omega: int = Field(
+        default=24,
+        ge=4,
+        description="Minimum inlier count for omega estimation.",
+    )
+
+
+class FlowModelConfig(BaseModel):
+    """Aggregation model for sparse flow vectors."""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable model-based aggregation. When false, legacy_mean is used."
+        ),
+    )
+    type: str = Field(
+        default="legacy_mean",
+        description=(
+            "Flow aggregation model: 'legacy_mean' or 'similarity'."
+        ),
+    )
+    center_mode: str = Field(
+        default="image_center",
+        description=(
+            "Center used for derived diagnostics: "
+            "'image_center' or 'principal_point'."
+        ),
+    )
+    robust: FlowModelRobustConfig = Field(
+        default_factory=FlowModelRobustConfig
+    )
+    constrained_foe: FlowModelConstrainedFoeConfig = Field(
+        default_factory=FlowModelConstrainedFoeConfig
+    )
+    observability: FlowModelObservabilityConfig = Field(
+        default_factory=FlowModelObservabilityConfig
+    )
+    slope: FlowModelSlopeConfig = Field(
+        default_factory=FlowModelSlopeConfig
+    )
+    compare: FlowModelCompareConfig = Field(
+        default_factory=FlowModelCompareConfig
+    )
+    min_points: int = Field(
+        default=8,
+        ge=3,
+        description="Minimum number of points required for model fitting.",
+    )
+    s_min_for_foe: float = Field(
+        default=1e-3,
+        ge=0.0,
+        description=(
+            "Minimum |s| for valid derived FOE from similarity parameters."
+        ),
+    )
+
+
 class OpticalFlowAlgorithmConfig(BaseModel):
     """Complete algorithm configuration for OpticalFlow kernel."""
 
@@ -873,6 +1065,7 @@ class OpticalFlowAlgorithmConfig(BaseModel):
         default_factory=FeatureTrackingConfig
     )
     fallback: FallbackConfig = Field(default_factory=FallbackConfig)
+    flow_model: FlowModelConfig = Field(default_factory=FlowModelConfig)
 
 
 class FlowOutputStabilizationConfig(BaseModel):

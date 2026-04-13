@@ -62,6 +62,15 @@ class OpticalFlowMetricsData:
     tracked_features_count: int = 0
     consecutive_failures: int = 0
     divergence: float = 0.0  # Vertical flow estimate (expansion/contraction)
+    model_type: str = "legacy_mean"
+    model_a_x: float = 0.0
+    model_a_y: float = 0.0
+    model_s: float = 0.0
+    model_omega: float = 0.0
+    model_foe_x: Optional[float] = None
+    model_foe_y: Optional[float] = None
+    model_fit_rmse: float = 0.0
+    model_fit_inlier_ratio: float = 0.0
 
 
 @dataclasses.dataclass

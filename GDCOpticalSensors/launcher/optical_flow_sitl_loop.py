@@ -68,6 +68,10 @@ def _write_flow_vectors_debug(
     roll_vector: float,
     pitch_vector: float,
     dt_s: float,
+    active_model_metrics: dict | None = None,
+    compare_model_metrics: dict | None = None,
+    log_legacy_csv: bool = False,
+    log_similarity_csv: bool = False,
 ):
     """Write flow metrics to CSV file for debugging."""
     try:
@@ -82,8 +86,41 @@ def _write_flow_vectors_debug(
             writer = csv.writer(f)
             if need_header:
                 writer.writerow(
-                    ["ts_ns", "dt_s", "div", "roll", "pitch", "n_pts"]
+                    [
+                        "ts_ns",
+                        "dt_s",
+                        "div",
+                        "roll",
+                        "pitch",
+                        "n_pts",
+                        "active_model",
+                        "active_flow_x",
+                        "active_flow_y",
+                        "active_mode",
+                        "legacy_flow_x",
+                        "legacy_flow_y",
+                        "legacy_inlier_ratio",
+                        "similarity_ax",
+                        "similarity_ay",
+                        "similarity_tx",
+                        "similarity_ty",
+                        "similarity_s",
+                        "similarity_omega",
+                        "similarity_foe_x",
+                        "similarity_foe_y",
+                        "similarity_mode",
+                        "similarity_inlier_ratio",
+                        "similarity_rmse",
+                    ]
                 )
+            active_model_metrics = active_model_metrics or {}
+            compare_model_metrics = compare_model_metrics or {}
+            legacy = compare_model_metrics.get("legacy_mean")
+            similarity = compare_model_metrics.get("similarity")
+            if not log_legacy_csv:
+                legacy = None
+            if not log_similarity_csv:
+                similarity = None
             writer.writerow(
                 [
                     timestamp_ns,
@@ -92,6 +129,82 @@ def _write_flow_vectors_debug(
                     f"{roll_vector: .6f}",
                     f"{pitch_vector: .6f}",
                     n_pts,
+                    str(active_model_metrics.get("model_type", "legacy_mean")),
+                    f"{float(active_model_metrics.get('t_x', active_model_metrics.get('a_x', 0.0))): .6f}",
+                    f"{float(active_model_metrics.get('t_y', active_model_metrics.get('a_y', 0.0))): .6f}",
+                    str(active_model_metrics.get("mode", "")),
+                    (
+                        f"{float(legacy.get('t_x', legacy.get('a_x', 0.0))): .6f}"
+                        if legacy is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(legacy.get('t_y', legacy.get('a_y', 0.0))): .6f}"
+                        if legacy is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(legacy.get('fit_inlier_ratio', 0.0)): .6f}"
+                        if legacy is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('a_x', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('a_y', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('t_x', similarity.get('a_x', 0.0))): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('t_y', similarity.get('a_y', 0.0))): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('s', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('omega', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('foe_x', 0.0)): .6f}"
+                        if similarity is not None
+                        and similarity.get("foe_x") is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('foe_y', 0.0)): .6f}"
+                        if similarity is not None
+                        and similarity.get("foe_y") is not None
+                        else ""
+                    ),
+                    (
+                        str(similarity.get("mode", ""))
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('fit_inlier_ratio', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
+                    (
+                        f"{float(similarity.get('fit_rmse', 0.0)): .6f}"
+                        if similarity is not None
+                        else ""
+                    ),
                 ]
             )
     except Exception:
@@ -648,13 +761,26 @@ def optical_flow_loop(
                 of_received_timestamp_ns,
             )
             mailbox.put_output(msg)
-            tracked_features_count = (
+            tracked_features_count = int(
                 of.get_feature_tracking_params().get(
                     "tracked_features_count", 0
-                ),
+                )
             )
-            consecutive_failures = (
-                fallback_status.get("consecutive_failures", 0),
+            consecutive_failures = int(
+                fallback_status.get("consecutive_failures", 0)
+            )
+            flow_model_metrics = of.get_flow_model_metrics()
+            flow_model_compare_metrics = of.get_flow_model_compare_metrics()
+            flow_model_compare_cfg = getattr(
+                getattr(config.algorithm, "flow_model", None),
+                "compare",
+                None,
+            )
+            log_legacy_csv = bool(
+                getattr(flow_model_compare_cfg, "log_legacy_csv", False)
+            )
+            log_similarity_csv = bool(
+                getattr(flow_model_compare_cfg, "log_similarity_csv", False)
             )
 
             # data for Stats miner
@@ -674,6 +800,21 @@ def optical_flow_loop(
                     tracked_features_count=tracked_features_count,
                     consecutive_failures=consecutive_failures,
                     divergence=divergence,
+                    model_type=str(
+                        flow_model_metrics.get("model_type", "legacy_mean")
+                    ),
+                    model_a_x=float(flow_model_metrics.get("a_x", 0.0)),
+                    model_a_y=float(flow_model_metrics.get("a_y", 0.0)),
+                    model_s=float(flow_model_metrics.get("s", 0.0)),
+                    model_omega=float(flow_model_metrics.get("omega", 0.0)),
+                    model_foe_x=flow_model_metrics.get("foe_x"),
+                    model_foe_y=flow_model_metrics.get("foe_y"),
+                    model_fit_rmse=float(
+                        flow_model_metrics.get("fit_rmse", 0.0)
+                    ),
+                    model_fit_inlier_ratio=float(
+                        flow_model_metrics.get("fit_inlier_ratio", 0.0)
+                    ),
                 ),
             )
             mailbox.put_output(msg)
@@ -690,6 +831,10 @@ def optical_flow_loop(
                     roll_vector,
                     pitch_vector,
                     dt_s,
+                    active_model_metrics=flow_model_metrics,
+                    compare_model_metrics=flow_model_compare_metrics,
+                    log_legacy_csv=log_legacy_csv,
+                    log_similarity_csv=log_similarity_csv,
                 )
             if quality_debug_path:
                 write_quality_debug_row(

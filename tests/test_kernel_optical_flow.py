@@ -35,6 +35,15 @@ ProcessFrameContext = optical_flow_module.ProcessFrameContext
 
 
 class TestOpticalFlowHelpers:
+    @staticmethod
+    def _make_points_grid(
+        n: int = 40, width: int = 640, height: int = 480, seed: int = 42
+    ) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        xs = rng.uniform(0.1 * width, 0.9 * width, size=n)
+        ys = rng.uniform(0.1 * height, 0.9 * height, size=n)
+        return np.stack([xs, ys], axis=1).astype(np.float32).reshape(n, 1, 2)
+
     def test_flow_history_respects_max_size(self):
         history = FlowHistory(max_size=2)
 
@@ -487,3 +496,248 @@ class TestOpticalFlowHelpers:
         assert dt == 0.2
         assert of._last_kernel_timings["tracking_reset"] == 1
         assert of._last_kernel_timings["exit_reason"] == "reset_debug"
+
+    def test_similarity_model_translation_only(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.robust.enabled = True
+        of.config.flow_model.robust.irls_iters = 2
+
+        points = self._make_points_grid(n=48, seed=1)
+        flow_vectors = np.zeros((48, 2), dtype=np.float32)
+        flow_vectors[:, 0] = 1.25
+        flow_vectors[:, 1] = -0.75
+        good_errors = np.full((48, 1), 0.2, dtype=np.float32)
+
+        flow_x, flow_y, stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert stats["flow_model_type"] == "similarity"
+        assert math.isclose(flow_x, 1.25, abs_tol=0.05)
+        assert math.isclose(flow_y, -0.75, abs_tol=0.05)
+        assert abs(model["s"]) < 1e-2
+        assert abs(model["omega"]) < 1e-2
+
+    def test_similarity_model_scale_only(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+
+        points = self._make_points_grid(n=50, seed=2)
+        pts = points.reshape(-1, 2)
+        cx, cy = 640.0 / 2.0, 480.0 / 2.0
+        x = pts[:, 0] - cx
+        y = pts[:, 1] - cy
+        s_true = 0.003
+        flow_vectors = np.stack([s_true * x, s_true * y], axis=1).astype(
+            np.float32
+        )
+        good_errors = np.full((50, 1), 0.1, dtype=np.float32)
+
+        flow_x, flow_y, _stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert abs(flow_x) < 0.05
+        assert abs(flow_y) < 0.05
+        assert math.isclose(model["s"], s_true, abs_tol=3e-4)
+        assert abs(model["omega"]) < 1e-3
+
+    def test_similarity_model_rotation_only(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+
+        points = self._make_points_grid(n=42, seed=3)
+        pts = points.reshape(-1, 2)
+        cx, cy = 640.0 / 2.0, 480.0 / 2.0
+        x = pts[:, 0] - cx
+        y = pts[:, 1] - cy
+        omega_true = 0.005
+        flow_vectors = np.stack([-omega_true * y, omega_true * x], axis=1)
+        flow_vectors = flow_vectors.astype(np.float32)
+        good_errors = np.full((42, 1), 0.15, dtype=np.float32)
+
+        flow_x, flow_y, _stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert abs(flow_x) < 0.05
+        assert abs(flow_y) < 0.05
+        assert abs(model["s"]) < 1e-3
+        assert math.isclose(model["omega"], omega_true, abs_tol=4e-4)
+
+    def test_similarity_model_mixed_with_outliers_robust(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.robust.enabled = True
+        of.config.flow_model.robust.method = "irls_huber"
+        of.config.flow_model.robust.irls_iters = 3
+        of.config.flow_model.robust.huber_delta = 1.0
+
+        rng = np.random.default_rng(4)
+        points = self._make_points_grid(n=60, seed=4)
+        pts = points.reshape(-1, 2)
+        cx, cy = 640.0 / 2.0, 480.0 / 2.0
+        x = pts[:, 0] - cx
+        y = pts[:, 1] - cy
+
+        a_x_true, a_y_true = 0.8, -0.45
+        s_true, omega_true = 0.0025, 0.003
+        u = a_x_true + s_true * x - omega_true * y
+        v = a_y_true + omega_true * x + s_true * y
+        u += rng.normal(0.0, 0.12, size=u.shape)
+        v += rng.normal(0.0, 0.12, size=v.shape)
+
+        outlier_idx = rng.choice(len(u), size=8, replace=False)
+        u[outlier_idx] += rng.normal(0.0, 6.0, size=outlier_idx.shape[0])
+        v[outlier_idx] += rng.normal(0.0, 6.0, size=outlier_idx.shape[0])
+
+        flow_vectors = np.stack([u, v], axis=1).astype(np.float32)
+        good_errors = np.full((60, 1), 0.12, dtype=np.float32)
+
+        flow_x, flow_y, stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert stats["flow_model_type"] == "similarity"
+        assert math.isclose(flow_x, a_x_true, abs_tol=0.25)
+        assert math.isclose(flow_y, a_y_true, abs_tol=0.25)
+        assert math.isclose(model["s"], s_true, abs_tol=8e-4)
+        assert math.isclose(model["omega"], omega_true, abs_tol=8e-4)
+        assert 0.0 <= model["fit_inlier_ratio"] <= 1.0
+
+    def test_compare_mode_computes_both_models(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.compare.enabled = True
+        of.config.flow_model.compare.compute_legacy = True
+        of.config.flow_model.compare.compute_similarity = True
+
+        points = self._make_points_grid(n=40, seed=9)
+        pts = points.reshape(-1, 2)
+        cx, cy = 640.0 / 2.0, 480.0 / 2.0
+        x = pts[:, 0] - cx
+        y = pts[:, 1] - cy
+
+        a_x_true, a_y_true = 0.6, -0.2
+        s_true, omega_true = 0.0018, 0.0022
+        u = a_x_true + s_true * x - omega_true * y
+        v = a_y_true + omega_true * x + s_true * y
+        flow_vectors = np.stack([u, v], axis=1).astype(np.float32)
+        good_errors = np.full((40, 1), 0.2, dtype=np.float32)
+
+        flow_x, flow_y, stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        compare = of.get_flow_model_compare_metrics()
+        active = of.get_flow_model_metrics()
+
+        assert stats["flow_model_compare_legacy_available"] == 1
+        assert stats["flow_model_compare_similarity_available"] == 1
+        assert compare["legacy_mean"] is not None
+        assert compare["similarity"] is not None
+        assert active["model_type"] == "similarity"
+        assert math.isclose(flow_x, a_x_true, abs_tol=0.2)
+        assert math.isclose(flow_y, a_y_true, abs_tol=0.2)
+
+    def test_similarity_constrained_foe_estimates_physical_tx_ty(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.constrained_foe.enabled = True
+        of.config.flow_model.constrained_foe.lambda_center = 0.001
+        of.config.flow_model.constrained_foe.lambda_prev = 0.0
+        of.config.flow_model.constrained_foe.gn_iters = 1
+        of.config.flow_model.observability.s_observable_min = 0.001
+        of.config.flow_model.observability.inlier_ratio_min = 0.2
+
+        points = self._make_points_grid(n=60, seed=21)
+        pts = points.reshape(-1, 2)
+        tx_true, ty_true = 1.1, -0.55
+        s_true = 0.004
+        foe_true = (370.0, 265.0)
+        u = tx_true + s_true * (pts[:, 0] - foe_true[0])
+        v = ty_true + s_true * (pts[:, 1] - foe_true[1])
+        flow_vectors = np.stack([u, v], axis=1).astype(np.float32)
+        good_errors = np.full((60, 1), 0.2, dtype=np.float32)
+
+        flow_x, flow_y, _stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert model["mode"] == "descent_transition"
+        assert math.isclose(flow_x, tx_true, abs_tol=0.2)
+        assert math.isclose(flow_y, ty_true, abs_tol=0.2)
+        assert math.isclose(model["s"], s_true, abs_tol=8e-4)
+        assert model["foe_x"] is not None
+        assert model["foe_y"] is not None
+
+    def test_similarity_constrained_foe_cruise_freezes_foe(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.constrained_foe.enabled = True
+        of.config.flow_model.observability.s_observable_min = 0.01
+        of._foe_prev = (390.0, 250.0)
+        of._s_prev = 0.0
+
+        points = self._make_points_grid(n=48, seed=22)
+        pts = points.reshape(-1, 2)
+        tx_true, ty_true = 0.7, -0.2
+        s_true = 0.0005
+        u = tx_true + s_true * (pts[:, 0] - 390.0)
+        v = ty_true + s_true * (pts[:, 1] - 250.0)
+        flow_vectors = np.stack([u, v], axis=1).astype(np.float32)
+        good_errors = np.full((48, 1), 0.2, dtype=np.float32)
+
+        _fx, _fy, _stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert model["mode"] == "cruise"
+        assert math.isclose(float(model["foe_x"]), 390.0, abs_tol=1e-3)
+        assert math.isclose(float(model["foe_y"]), 250.0, abs_tol=1e-3)
+
+    def test_similarity_omega_is_gated_by_inlier_count(self):
+        of = OpticalFlow()
+        of._image_shape = (480, 640)
+        of.config.flow_model.enabled = True
+        of.config.flow_model.type = "similarity"
+        of.config.flow_model.slope.enabled = True
+        of.config.flow_model.slope.include_omega = True
+        of.config.flow_model.slope.min_inliers_for_omega = 200
+
+        points = self._make_points_grid(n=40, seed=23)
+        pts = points.reshape(-1, 2)
+        cx, cy = 320.0, 240.0
+        x = pts[:, 0] - cx
+        y = pts[:, 1] - cy
+        omega_true = 0.004
+        flow_vectors = np.stack([-omega_true * y, omega_true * x], axis=1)
+        flow_vectors = flow_vectors.astype(np.float32)
+        good_errors = np.full((40, 1), 0.1, dtype=np.float32)
+
+        _fx, _fy, _stats = of._aggregate_flow_vectors(
+            points, flow_vectors, good_errors
+        )
+        model = of.get_flow_model_metrics()
+
+        assert abs(model["omega"]) < 1e-3

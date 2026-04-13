@@ -13,6 +13,7 @@ import pytest
 from GDCOpticalSensors.config import manager as m
 from GDCOpticalSensors.config.optical_flow import (
     Config,
+    FlowModelConfig,
     LedControlConfig,
     Lidar2000Config,
     MavLinkOFConfig,
@@ -134,6 +135,105 @@ def test_full_config_lidar2000_enabled_deserialization():
     raw = {"rangefinder": {"lidar2000": {"enabled": False}}}
     cfg = Config.model_validate(raw)
     assert cfg.rangefinder.lidar2000.enabled is False
+
+
+def test_flow_model_config_defaults():
+    """Проверяем дефолты секции kernel.algorithm.flow_model."""
+    cfg = FlowModelConfig()
+    assert cfg.enabled is False
+    assert cfg.type == "legacy_mean"
+    assert cfg.center_mode == "image_center"
+    assert cfg.robust.enabled is True
+    assert cfg.robust.method == "irls_huber"
+    assert cfg.robust.irls_iters == 2
+    assert cfg.robust.huber_delta == pytest.approx(1.2)
+    assert cfg.robust.trim_keep_ratio == pytest.approx(0.8)
+    assert cfg.constrained_foe.enabled is True
+    assert cfg.constrained_foe.lambda_center == pytest.approx(0.03)
+    assert cfg.constrained_foe.lambda_prev == pytest.approx(0.12)
+    assert cfg.constrained_foe.lambda_s_temporal == pytest.approx(0.08)
+    assert cfg.constrained_foe.max_foe_step_px == pytest.approx(8.0)
+    assert cfg.constrained_foe.gn_iters == 1
+    assert cfg.observability.s_observable_min == pytest.approx(0.0012)
+    assert cfg.observability.inlier_ratio_min == pytest.approx(0.45)
+    assert cfg.slope.include_omega is True
+    assert cfg.slope.min_inliers_for_omega == 24
+    assert cfg.compare.enabled is False
+    assert cfg.compare.compute_legacy is False
+    assert cfg.compare.compute_similarity is False
+    assert cfg.compare.log_legacy_csv is False
+    assert cfg.compare.log_similarity_csv is False
+    assert cfg.min_points == 8
+
+
+def test_flow_model_deserialization_from_full_config():
+    """Проверяем загрузку similarity-параметров из JSON."""
+    raw = {
+        "kernel": {
+            "algorithm": {
+                "flow_model": {
+                    "enabled": True,
+                    "type": "similarity",
+                    "center_mode": "principal_point",
+                    "min_points": 12,
+                    "s_min_for_foe": 0.002,
+                    "robust": {
+                        "enabled": True,
+                        "method": "irls_huber",
+                        "irls_iters": 3,
+                        "huber_delta": 1.2,
+                        "trim_keep_ratio": 0.9,
+                    },
+                    "constrained_foe": {
+                        "enabled": True,
+                        "lambda_center": 0.01,
+                        "lambda_prev": 0.05,
+                        "lambda_s_temporal": 0.02,
+                        "max_foe_step_px": 12.0,
+                        "gn_iters": 1,
+                    },
+                    "observability": {
+                        "s_observable_min": 0.0015,
+                        "inlier_ratio_min": 0.4,
+                    },
+                    "slope": {
+                        "enabled": True,
+                        "include_omega": True,
+                        "min_inliers_for_omega": 24,
+                    },
+                    "compare": {
+                        "enabled": True,
+                        "compute_legacy": True,
+                        "compute_similarity": True,
+                        "log_legacy_csv": True,
+                        "log_similarity_csv": False,
+                    },
+                }
+            }
+        }
+    }
+    cfg = Config.model_validate(raw)
+    fm = cfg.kernel.algorithm.flow_model
+    assert fm.enabled is True
+    assert fm.type == "similarity"
+    assert fm.center_mode == "principal_point"
+    assert fm.min_points == 12
+    assert fm.s_min_for_foe == pytest.approx(0.002)
+    assert fm.robust.irls_iters == 3
+    assert fm.robust.huber_delta == pytest.approx(1.2)
+    assert fm.robust.trim_keep_ratio == pytest.approx(0.9)
+    assert fm.constrained_foe.enabled is True
+    assert fm.constrained_foe.lambda_center == pytest.approx(0.01)
+    assert fm.constrained_foe.lambda_prev == pytest.approx(0.05)
+    assert fm.constrained_foe.max_foe_step_px == pytest.approx(12.0)
+    assert fm.observability.s_observable_min == pytest.approx(0.0015)
+    assert fm.observability.inlier_ratio_min == pytest.approx(0.4)
+    assert fm.slope.min_inliers_for_omega == 24
+    assert fm.compare.enabled is True
+    assert fm.compare.compute_legacy is True
+    assert fm.compare.compute_similarity is True
+    assert fm.compare.log_legacy_csv is True
+    assert fm.compare.log_similarity_csv is False
 
 
 # --- Integration tests with ConfigManager ---

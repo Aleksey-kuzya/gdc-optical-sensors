@@ -279,6 +279,77 @@ sudo journalctl -u gdc-optical-sensors.service -f -o cat \
 - при `Illum_norm=n/a` -> `pwm=auto_no_illum_pwm` (по умолчанию `0`);
 - высотный guard `force_off_above_hagl_m` действует всегда.
 
+---
+
+## Настройка `kernel.algorithm.flow_model` (legacy vs similarity)
+
+### Что это делает
+- `legacy_mean` (дефолт): текущее MAD + weighted-mean усреднение.
+- `similarity`: линейный fit модели
+  `u = a_x + s*x - omega*y`, `v = a_y + omega*x + s*y`.
+- В FC по-прежнему уходят только компоненты translation:
+  `roll_vector <- a_x`, `pitch_vector <- a_y`.
+- `s`, `omega`, `FOE`, `fit_rmse`, `fit_inlier_ratio` публикуются как
+  диагностика в `optical_flow_metrics`.
+
+### Безопасный rollout
+1. Оставить `enabled=false` (или `type=legacy_mean`) для штатного полета.
+2. Включить `similarity` сначала для записи/аналитики логов.
+3. Сравнить latency и устойчивость с baseline.
+4. После валидации включать в боевой профиль.
+
+### Минимальный пример конфига
+```json
+{
+  "kernel": {
+    "algorithm": {
+      "flow_model": {
+        "enabled": true,
+        "type": "similarity",
+        "center_mode": "image_center",
+        "min_points": 8,
+        "s_min_for_foe": 0.001,
+        "robust": {
+          "enabled": true,
+          "method": "irls_huber",
+          "irls_iters": 2,
+          "huber_delta": 1.5
+        }
+      }
+    }
+  }
+}
+```
+
+### Параметры тюнинга
+- `min_points`:
+  - слишком мало -> риск вырожденного решения;
+  - практический старт: `8..12`.
+- `robust.irls_iters`:
+  - `1` почти как WLS;
+  - `2..3` обычно достаточно;
+  - больше 3 редко дает выгоду, но увеличивает CPU.
+- `robust.huber_delta`:
+  - меньше -> агрессивнее режет выбросы;
+  - больше -> мягче, ближе к WLS;
+  - старт: `1.0..2.0 px/frame`.
+- `s_min_for_foe`:
+  - порог валидности FOE, чтобы не делить на малый `s`;
+  - старт: `1e-3`.
+
+### Как интерпретировать метрики
+- `model_s`:
+  - `>0` expansion, `<0` contraction;
+  - близко к нулю -> слабая scale-компонента.
+- `model_omega`:
+  - оценка вращения поля в плоскости изображения.
+- `model_fit_rmse`:
+  - ошибка аппроксимации модели (меньше лучше).
+- `model_fit_inlier_ratio`:
+  - доля согласованных точек (ближе к 1 лучше).
+- `model_foe_x/model_foe_y`:
+  - валидны только при `|s| >= s_min_for_foe`.
+
 ### CSV-лог LED-контроллера
 
 Для записи телеметрии LED в отдельный CSV-файл:
