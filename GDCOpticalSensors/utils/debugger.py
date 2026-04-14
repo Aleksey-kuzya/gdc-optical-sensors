@@ -22,6 +22,10 @@ from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoOutputRtsp,
     CvGstVideoOutputShmem,
 )
+from GDCOpticalSensors.utils.csv_logs import (
+    get_csv_logs_session_dir,
+    set_active_csv_chunk_dir,
+)
 from GDCOpticalSensors.utils.dlogger_writer import MessagePackDataWriter
 from GDCOpticalSensors.utils.session_manager import SessionDirectoryManager
 
@@ -336,12 +340,14 @@ class Sib5xVideoRecorder:
     @classmethod
     def _build_chunk_path(
         cls, session_dir: Path, chunk_start_ns: int, chunk_duration_ns: int
-    ) -> tuple[str, int]:
+    ) -> tuple[Path, str, int]:
         chunk_end_ns = chunk_start_ns + chunk_duration_ns
         start_s = cls._format_ts(chunk_start_ns)
         end_s = cls._format_ts(chunk_end_ns)
-        file_path = session_dir / f"{start_s}__{end_s}.mp4"
-        return str(file_path), int(chunk_end_ns)
+        chunk_dir = session_dir / f"{start_s}__{end_s}"
+        chunk_dir.mkdir(parents=True, exist_ok=True)
+        file_path = chunk_dir / "video.mp4"
+        return chunk_dir, str(file_path), int(chunk_end_ns)
 
     @staticmethod
     def _update_current_session_video_path(
@@ -375,6 +381,9 @@ class Sib5xVideoRecorder:
         chunk_rotation_enabled = bool(
             getattr(config.kernel.video_recording, "chunk_rotation_enabled", True)
         )
+        chunked_logs_with_video = bool(
+            getattr(config.csv_logs, "chunk_with_video_enabled", False)
+        )
         chunk_duration_s = int(
             getattr(config.kernel.video_recording, "chunk_duration_s", 30)
         )
@@ -385,30 +394,46 @@ class Sib5xVideoRecorder:
         recorder_debug_logging = bool(
             getattr(config.kernel.video_recording, "debug_logging", False)
         )
+        if chunked_logs_with_video and not chunk_rotation_enabled:
+            logger.warning(
+                "csv_logs.chunk_with_video_enabled requires chunk rotation; "
+                "enabling chunk_rotation_enabled"
+            )
+            chunk_rotation_enabled = True
+        record_only_when_armed = bool(
+            getattr(config.kernel.video_recording, "only_when_armed", False)
+        )
 
         # Try to get video file path from session info
         session_info = SessionDirectoryManager.get_current_session_info(
             config.kernel.video_recording.output_directory
         )
         video_file_path = session_info.get("video_path")
-        session_dir = (
-            Path(video_file_path).parent
-            if video_file_path
-            else Path(config.kernel.video_recording.output_directory)
-        )
+        csv_session_dir = get_csv_logs_session_dir()
+        if chunked_logs_with_video and csv_session_dir is not None:
+            session_dir = csv_session_dir
+        else:
+            session_dir = (
+                Path(video_file_path).parent
+                if video_file_path
+                else Path(config.kernel.video_recording.output_directory)
+            )
         session_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_base_directory = str(session_dir.parent)
 
         active_chunk_end_ns = 0
         active_video_path = video_file_path
 
         if chunk_rotation_enabled:
-            active_video_path, active_chunk_end_ns = cls._build_chunk_path(
+            chunk_dir, active_video_path, active_chunk_end_ns = cls._build_chunk_path(
                 session_dir=session_dir,
                 chunk_start_ns=time.time_ns(),
                 chunk_duration_ns=chunk_duration_ns,
             )
+            if chunked_logs_with_video:
+                set_active_csv_chunk_dir(config, chunk_dir)
             cleanup_stats = SessionDirectoryManager.cleanup_storage(
-                base_directory=config.kernel.video_recording.output_directory,
+                base_directory=cleanup_base_directory,
                 max_storage_size_mb=max_storage_size_mb,
                 exclude_dirs=[str(session_dir)],
             )
@@ -463,6 +488,10 @@ class Sib5xVideoRecorder:
                     continue
                 if msg.get_type() == "optical_flow_stream":
                     data = msg.get_data()
+                    if record_only_when_armed and not bool(
+                        getattr(data, "armed", False)
+                    ):
+                        continue
                     if start_timestamp is None:
                         start_timestamp = data.timestamp_ns
                     pts = data.timestamp_ns - start_timestamp
@@ -473,15 +502,19 @@ class Sib5xVideoRecorder:
                         and data.timestamp_ns >= active_chunk_end_ns
                     ):
                         video_recorder.close()
-                        active_video_path, active_chunk_end_ns = (
-                            cls._build_chunk_path(
-                                session_dir=session_dir,
-                                chunk_start_ns=active_chunk_end_ns,
-                                chunk_duration_ns=chunk_duration_ns,
-                            )
+                        (
+                            chunk_dir,
+                            active_video_path,
+                            active_chunk_end_ns,
+                        ) = cls._build_chunk_path(
+                            session_dir=session_dir,
+                            chunk_start_ns=active_chunk_end_ns,
+                            chunk_duration_ns=chunk_duration_ns,
                         )
+                        if chunked_logs_with_video:
+                            set_active_csv_chunk_dir(config, chunk_dir)
                         cleanup_stats = SessionDirectoryManager.cleanup_storage(
-                            base_directory=config.kernel.video_recording.output_directory,
+                            base_directory=cleanup_base_directory,
                             max_storage_size_mb=max_storage_size_mb,
                             exclude_dirs=[str(session_dir)],
                         )

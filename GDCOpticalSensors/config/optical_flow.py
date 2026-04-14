@@ -50,6 +50,13 @@ class VideoRecordingConfig(BaseModel):
             "счетчик принятых кадров и коды возврата gstshim_push_frame."
         ),
     )
+    only_when_armed: bool = Field(
+        default=False,
+        description=(
+            "Записывать CSV-логи и видео только в состоянии ARMED "
+            "(при DISARMED запись пропускается)."
+        ),
+    )
 
 
 class VideoStreamConfig(BaseModel):
@@ -1178,6 +1185,20 @@ class CsvLogsConfig(BaseModel):
             "(режим/причина/PWM/Illum_norm/PI debug)."
         ),
     )
+    combined_enabled: bool = Field(
+        default=False,
+        description=(
+            "Включить объединенный CSV-лог: все включенные CSV-источники "
+            "пишутся в один файл с единым timestamp_ns."
+        ),
+    )
+    chunk_with_video_enabled: bool = Field(
+        default=False,
+        description=(
+            "Писать CSV-логи в chunk-папки, синхронные ротации видео. "
+            "Для каждого видео-чанка создается отдельная папка с логами."
+        ),
+    )
     frame_latency_filename: str = Field(
         default="frame_latency.csv",
         description="Имя CSV-файла latency этапа кадр->FC.",
@@ -1201,6 +1222,10 @@ class CsvLogsConfig(BaseModel):
     led_control_filename: str = Field(
         default="led_control.csv",
         description="Имя CSV-файла с логом управления LED-подсветкой.",
+    )
+    combined_filename: str = Field(
+        default="combined_logs.csv",
+        description="Имя объединенного CSV-файла всех включенных источников.",
     )
     # DEPRECATED: используйте root_dir.
     root_directory: Optional[str] = Field(

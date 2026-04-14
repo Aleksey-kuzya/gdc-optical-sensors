@@ -44,6 +44,7 @@ from GDCOpticalSensors.platforms.video.gst import (
     CvGstVideoInputV4l2 as VideoInput,
 )
 from GDCOpticalSensors.utils.csv_logs import (
+    append_combined_csv_row_by_path,
     prepare_csv_logs_session,
     resolve_csv_log_path,
 )
@@ -65,6 +66,7 @@ def _write_flow_vectors_debug(
     roll_vector: float,
     pitch_vector: float,
     dt_s: float,
+    combined_path: str | None = None,
 ):
     """Write flow metrics to CSV file for debugging."""
     try:
@@ -91,6 +93,117 @@ def _write_flow_vectors_debug(
                     n_pts,
                 ]
             )
+        append_combined_csv_row_by_path(
+            combined_path,
+            timestamp_ns=timestamp_ns,
+            source="flow_vectors",
+            payload={
+                "dt_s": float(dt_s),
+                "div": float(divergence),
+                "roll": float(roll_vector),
+                "pitch": float(pitch_vector),
+                "n_pts": int(n_pts),
+                "active_model": str(
+                    active_model_metrics.get("model_type", "legacy_mean")
+                ),
+                "active_ax": float(active_model_metrics.get("a_x", 0.0)),
+                "active_ay": float(active_model_metrics.get("a_y", 0.0)),
+                "active_tx": float(
+                    active_model_metrics.get(
+                        "t_x", active_model_metrics.get("a_x", 0.0)
+                    )
+                ),
+                "active_ty": float(
+                    active_model_metrics.get(
+                        "t_y", active_model_metrics.get("a_y", 0.0)
+                    )
+                ),
+                "active_mode": str(active_model_metrics.get("mode", "")),
+                "legacy_ax": (
+                    float(legacy.get("a_x", 0.0)) if legacy is not None else ""
+                ),
+                "legacy_ay": (
+                    float(legacy.get("a_y", 0.0)) if legacy is not None else ""
+                ),
+                "legacy_tx": (
+                    float(legacy.get("t_x", legacy.get("a_x", 0.0)))
+                    if legacy is not None
+                    else ""
+                ),
+                "legacy_ty": (
+                    float(legacy.get("t_y", legacy.get("a_y", 0.0)))
+                    if legacy is not None
+                    else ""
+                ),
+                "legacy_inlier_ratio": (
+                    float(legacy.get("fit_inlier_ratio", 0.0))
+                    if legacy is not None
+                    else ""
+                ),
+                "legacy_rmse": (
+                    float(legacy.get("fit_rmse", 0.0))
+                    if legacy is not None
+                    else ""
+                ),
+                "similarity_ax": (
+                    float(similarity.get("a_x", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_ay": (
+                    float(similarity.get("a_y", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_tx": (
+                    float(similarity.get("t_x", similarity.get("a_x", 0.0)))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_ty": (
+                    float(similarity.get("t_y", similarity.get("a_y", 0.0)))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_s": (
+                    float(similarity.get("s", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_omega": (
+                    float(similarity.get("omega", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_foe_x": (
+                    float(similarity.get("foe_x", 0.0))
+                    if similarity is not None
+                    and similarity.get("foe_x") is not None
+                    else ""
+                ),
+                "similarity_foe_y": (
+                    float(similarity.get("foe_y", 0.0))
+                    if similarity is not None
+                    and similarity.get("foe_y") is not None
+                    else ""
+                ),
+                "similarity_mode": (
+                    str(similarity.get("mode", ""))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_inlier_ratio": (
+                    float(similarity.get("fit_inlier_ratio", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+                "similarity_rmse": (
+                    float(similarity.get("fit_rmse", 0.0))
+                    if similarity is not None
+                    else ""
+                ),
+            },
+        )
     except Exception:
         pass  # Silent fail for debug logging
 
@@ -123,19 +236,22 @@ def optical_flow_loop(
             config_full,
             "quality_breakdown",
         )
+        combined_csv_path = resolve_csv_log_path(config_full, "combined")
         if kernel_csv_path is not None or flow_debug_path is not None:
             logger.info(
                 "CSV logs enabled: kernel_latency=%s, flow_vectors=%s, "
-                "quality=%s",
+                "quality=%s, combined=%s",
                 kernel_csv_path or "disabled",
                 flow_debug_path or "disabled",
                 quality_debug_path or "disabled",
+                combined_csv_path or "disabled",
             )
     except Exception as e:
         logger.warning("CSV logging disabled due to setup error: %s", e)
         kernel_csv_path = None
         flow_debug_path = None
         quality_debug_path = None
+        combined_csv_path = None
 
     # Open video input
     video_input = VideoInput(**dict(config.video_input))
@@ -151,6 +267,9 @@ def optical_flow_loop(
     mavlink_static_quality = int(getattr(qcfg, "static_value", 245))
     stab_cfg = getattr(config, "flow_stabilization", None)
     lcfg = config.led_control
+    record_only_when_armed = bool(
+        getattr(config.video_recording, "only_when_armed", False)
+    )
 
     # Open optical flow with algorithm config
     of = OpticalFlow(config.algorithm)
@@ -383,6 +502,7 @@ def optical_flow_loop(
                                 dt_s=0.0,
                                 quality=static_quality,
                                 mode="suspend",
+                                armed=False,
                             ),
                             of_received_timestamp_ns,
                         )
@@ -410,12 +530,13 @@ def optical_flow_loop(
             # Запись CSV по этапам ядра (отдельный файл)
             if kernel_csv_path:
                 timings = of.get_last_kernel_timings()
-                if timings:
+                if timings and ((not record_only_when_armed) or (not suspended)):
                     write_kernel_latency_row(
                         kernel_csv_path,
                         of_received_timestamp_ns,
                         timings,
                         need_header=False,
+                        combined_path=combined_csv_path,
                     )
 
             # Contract: NEVER skip publishing due to empty points.
@@ -837,32 +958,36 @@ def optical_flow_loop(
 
             # Debug: write flow vectors to file if configured
             if flow_debug_path:
-                _write_flow_vectors_debug(
-                    flow_debug_path,
-                    of_received_timestamp_ns,
-                    flow_points,
-                    flow_vectors_x,
-                    flow_vectors_y,
-                    divergence,
-                    roll_vector,
-                    pitch_vector,
-                    dt_s,
-                )
+                if (not record_only_when_armed) or (not suspended):
+                    _write_flow_vectors_debug(
+                        flow_debug_path,
+                        of_received_timestamp_ns,
+                        flow_points,
+                        flow_vectors_x,
+                        flow_vectors_y,
+                        divergence,
+                        roll_vector,
+                        pitch_vector,
+                        dt_s,
+                        combined_path=combined_csv_path,
+                    )
             if quality_debug_path:
-                write_quality_debug_row(
-                    quality_debug_path,
-                    of_received_timestamp_ns,
-                    {
-                        **last_quality_breakdown,
-                        "dt_s": float(dt_s),
-                        "roll_vector": float(roll_vector),
-                        "pitch_vector": float(pitch_vector),
-                        "divergence": float(divergence),
-                        "features_count": int(features_count),
-                        "tracked_count": int(tracked_count),
-                        "inlier_count": int(inlier_count),
-                    },
-                )
+                if (not record_only_when_armed) or (not suspended):
+                    write_quality_debug_row(
+                        quality_debug_path,
+                        of_received_timestamp_ns,
+                        {
+                            **last_quality_breakdown,
+                            "dt_s": float(dt_s),
+                            "roll_vector": float(roll_vector),
+                            "pitch_vector": float(pitch_vector),
+                            "divergence": float(divergence),
+                            "features_count": int(features_count),
+                            "tracked_count": int(tracked_count),
+                            "inlier_count": int(inlier_count),
+                        },
+                        combined_path=combined_csv_path,
+                    )
 
             # data for video stream
             should_send_stream = config.video_output_enable and (
@@ -884,6 +1009,7 @@ def optical_flow_loop(
                         dt_s=dt_s,
                         quality=quality,
                         mode=mode,
+                        armed=(not suspended),
                     ),
                     of_received_timestamp_ns,
                 )

@@ -45,6 +45,7 @@ class OpticalFlowStreamData:
     dt_s: float = 0.0
     quality: int = 0
     mode: str = "unknown"
+    armed: bool = False
 
 
 @dataclasses.dataclass

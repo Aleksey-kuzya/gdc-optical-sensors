@@ -27,7 +27,10 @@ from GDCOpticalSensors.platforms.types.data import (
     PressureData,
     RangefinderData,
 )
-from GDCOpticalSensors.utils.csv_logs import resolve_csv_log_path
+from GDCOpticalSensors.utils.csv_logs import (
+    append_combined_csv_row_by_path,
+    resolve_csv_log_path,
+)
 
 
 class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
@@ -68,6 +71,9 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         self._last_frame_to_fc_latency_ms: float | None = None
 
         self._config = OpticalFlowSyncConfigManager.load()
+        self._record_only_when_armed = bool(
+            getattr(self._config.kernel.video_recording, "only_when_armed", False)
+        )
         try:
             self._frame_latency_csv_path = resolve_csv_log_path(
                 self._config,
@@ -92,6 +98,14 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         except Exception as e:
             self.logger.warning("LED control CSV logging disabled: %s", e)
             self._led_control_csv_path = None
+        try:
+            self._combined_csv_path = resolve_csv_log_path(
+                self._config,
+                "combined",
+            )
+        except Exception as e:
+            self.logger.warning("Combined CSV logging disabled: %s", e)
+            self._combined_csv_path = None
 
         # Параметры переподключения
         self._reconnect_enabled: bool = reconnect_enabled
@@ -832,6 +846,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         path = getattr(self, "_led_control_csv_path", None)
         if not path:
             return
+        if self._record_only_when_armed and not self._armed:
+            return
         now_mono = time.monotonic()
         now_ns = time.time_ns()
         brightness_norm = self._current_led_brightness_norm()
@@ -912,6 +928,46 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                         dbg.get("target_pwm", ""),
                     ]
                 )
+            append_combined_csv_row_by_path(
+                getattr(self, "_combined_csv_path", None),
+                timestamp_ns=now_ns,
+                source="led_control",
+                payload={
+                    "mode": mode_name,
+                    "reason": reason,
+                    "servo_number": int(self._led_cfg.servo_number),
+                    "pwm": int(pwm),
+                    "illum_norm": (
+                        float(brightness_norm)
+                        if brightness_norm is not None
+                        else None
+                    ),
+                    "armed": int(bool(self._armed)),
+                    "is_landing": (
+                        int(bool(self._is_landing))
+                        if self._is_landing is not None
+                        else ""
+                    ),
+                    "fc_mode": str(self._led_fc_mode_name or ""),
+                    "hagl_m": (
+                        float(self._led_hagl_m)
+                        if self._led_hagl_m is not None
+                        else None
+                    ),
+                    "input_age_ms": input_age_ms,
+                    "target_system": int(target_system),
+                    "target_component": int(target_component),
+                    "target_illum": dbg.get("target_illum", ""),
+                    "error": dbg.get("error", ""),
+                    "p_term": dbg.get("p_term", ""),
+                    "i_term": dbg.get("i_term", ""),
+                    "integral": dbg.get("integral", ""),
+                    "dt_s": dbg.get("dt_s", ""),
+                    "base_pwm": dbg.get("base_pwm", ""),
+                    "delta_pwm": dbg.get("delta_pwm", ""),
+                    "target_pwm": dbg.get("target_pwm", ""),
+                },
+            )
         except Exception as e:  # noqa: BLE001
             self.logger.debug("LED control CSV write skipped: %s", e)
 
@@ -1056,6 +1112,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         path = self._frame_latency_csv_path
         if not path:
             return
+        if self._record_only_when_armed and not self._armed:
+            return
         processing_ms = (
             (processing_finished_ns - frame_received_ns) / 1e6
             if processing_finished_ns is not None
@@ -1103,6 +1161,24 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                         total_ms,
                     ]
                 )
+            append_combined_csv_row_by_path(
+                getattr(self, "_combined_csv_path", None),
+                timestamp_ns=frame_received_ns,
+                source="frame_latency",
+                payload={
+                    "processing_finished_ns": (
+                        int(processing_finished_ns)
+                        if processing_finished_ns is not None
+                        else ""
+                    ),
+                    "fc_received_ns": int(fc_received_ns),
+                    "fc_sent_ns": int(fc_sent_ns),
+                    "processing_ms": processing_ms,
+                    "transfer_ms": transfer_ms,
+                    "fc_ms": fc_ms,
+                    "total_ms": total_ms,
+                },
+            )
         except Exception as e:
             self.logger.debug("Frame latency CSV write skipped: %s", e)
 
@@ -1110,6 +1186,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
         """Пишет debug-строку по дальномеру в CSV (raw + fused)."""
         path = self._rangefinder_debug_csv_path
         if not path:
+            return
+        if self._record_only_when_armed and not self._armed:
             return
         try:
             now_mono = time.monotonic()
@@ -1180,6 +1258,11 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                 if long_tr is not None
                 else ""
             )
+            ts_ns = time.time_ns()
+            mode_str = str(mode) if mode is not None else ""
+            selected_quality = (
+                int(data.quality) if data.quality is not None else ""
+            )
 
             need_header = (
                 not os.path.exists(path) or os.path.getsize(path) == 0
@@ -1212,8 +1295,8 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                     )
                 w.writerow(
                     [
-                        time.time_ns(),
-                        str(mode) if mode is not None else "",
+                        ts_ns,
+                        mode_str,
                         short_distance_cm,
                         short_quality,
                         short_age_ms,
@@ -1223,7 +1306,7 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                         long_age_ms,
                         long_fresh,
                         int(data.distance_cm),
-                        int(data.quality) if data.quality is not None else "",
+                        selected_quality,
                         data.source or "",
                         int(data.sensor_id),
                         int(data.time_usec),
@@ -1233,6 +1316,31 @@ class MavLinkFlightController(PyMavLinkEntry, ThreadingMavLinkEntry):
                         int(fc_online),
                     ]
                 )
+            append_combined_csv_row_by_path(
+                getattr(self, "_combined_csv_path", None),
+                timestamp_ns=ts_ns,
+                source="rangefinder_debug",
+                payload={
+                    "mode": mode_str,
+                    "short_distance_cm": short_distance_cm,
+                    "short_quality": short_quality,
+                    "short_age_ms": short_age_ms,
+                    "short_fresh": short_fresh,
+                    "long_distance_cm": long_distance_cm,
+                    "long_quality": long_quality,
+                    "long_age_ms": long_age_ms,
+                    "long_fresh": long_fresh,
+                    "selected_distance_cm": int(data.distance_cm),
+                    "selected_quality": selected_quality,
+                    "selected_source": data.source or "",
+                    "selected_sensor_id": int(data.sensor_id),
+                    "selected_time_usec": int(data.time_usec),
+                    "selected_min_distance_cm": int(data.min_distance_cm),
+                    "selected_max_distance_cm": int(data.max_distance_cm),
+                    "armed": int(self._armed),
+                    "fc_online": int(fc_online),
+                },
+            )
         except Exception as e:
             self.logger.debug("Rangefinder debug CSV write skipped: %s", e)
 

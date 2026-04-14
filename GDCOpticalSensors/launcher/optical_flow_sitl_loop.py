@@ -371,6 +371,7 @@ def optical_flow_loop(
                                 dt_s=0.0,
                                 quality=static_quality,
                                 mode="suspend",
+                                armed=False,
                             ),
                             of_received_timestamp_ns,
                         )
@@ -726,6 +727,7 @@ def optical_flow_loop(
                         dt_s=dt_s,
                         quality=quality,
                         mode=mode,
+                        armed=(not suspended),
                     ),
                     of_received_timestamp_ns,
                 )

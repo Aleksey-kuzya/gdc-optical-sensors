@@ -7,12 +7,15 @@ import csv
 import os
 from typing import Optional
 
+from GDCOpticalSensors.utils.csv_logs import append_combined_csv_row_by_path
+
 
 def write_kernel_latency_row(
     path: str,
     frame_entered_ns: int,
     timings: dict,
     need_header: bool = False,
+    combined_path: str | None = None,
 ) -> None:
     """Пишет одну строку в CSV с временами по этапам ядра.
 
@@ -83,6 +86,40 @@ def write_kernel_latency_row(
         timings.get("tracking_state", ""),
         timings.get("exit_reason", ""),
     ]
+    row_payload = {
+        "pre_process_start_ns": row[1],
+        "pre_process_end_ns": row[2],
+        "process_start_ns": row[3],
+        "get_features_end_ns": row[4],
+        "lk_end_ns": row[5],
+        "filter_end_ns": row[6],
+        "process_end_ns": row[7],
+        "pre_process_ms": row[8],
+        "get_features_ms": row[9],
+        "lk_ms": row[10],
+        "filter_ms": row[11],
+        "post_lk_update_ms": row[12],
+        "outlier_filter_ms": row[13],
+        "total_kernel_ms": row[14],
+        "tracked_features_before_get_count": row[15],
+        "tracked_features_after_get_count": row[16],
+        "get_features_detected_new": row[17],
+        "corners0_count": row[18],
+        "lk_valid_count": row[19],
+        "lk_retry_used": row[20],
+        "tracked_after_lk_count": row[21],
+        "topup_requested": row[22],
+        "topup_need_count": row[23],
+        "topup_add_max": row[24],
+        "topup_added_count": row[25],
+        "topup_budget_limited": row[26],
+        "tracked_after_update_count": row[27],
+        "flow_vectors_count": row[28],
+        "fallback_used": row[29],
+        "tracking_reset": row[30],
+        "tracking_state": row[31],
+        "exit_reason": row[32],
+    }
 
     need_header = (
         need_header or not os.path.exists(path) or os.path.getsize(path) == 0
@@ -128,6 +165,12 @@ def write_kernel_latency_row(
                 ]
             )
         w.writerow(row)
+    append_combined_csv_row_by_path(
+        combined_path,
+        timestamp_ns=frame_entered_ns,
+        source="kernel_latency",
+        payload=row_payload,
+    )
 
 
 def write_quality_debug_row(
@@ -135,6 +178,7 @@ def write_quality_debug_row(
     timestamp_ns: int,
     payload: dict,
     need_header: bool = False,
+    combined_path: str | None = None,
 ) -> None:
     """Пишет одну строку в CSV с разложением quality по компонентам."""
     if not path or not payload:
@@ -191,3 +235,9 @@ def write_quality_debug_row(
         if need_header:
             w.writerow(header)
         w.writerow(row)
+    append_combined_csv_row_by_path(
+        combined_path,
+        timestamp_ns=timestamp_ns,
+        source="quality_breakdown",
+        payload=dict(payload),
+    )
