@@ -32,6 +32,11 @@ dev = [
     "pytest-cov",
     "pytest-html",
 ]
+notebook = [
+    "matplotlib",
+    "jupyter",
+    "ipykernel",
+]
 
 [tool.scikit-build]
 # CMake configuration
