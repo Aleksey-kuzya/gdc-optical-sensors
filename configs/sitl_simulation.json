@@ -43,7 +43,8 @@
       "instance": 0,
       "mavlink_port_in": 14551,
       "mavlink_port_out": 14550,
-      "extra_args": ""
+      "extra_args": "",
+      "mission_file": ""
     },
     "initial_state": {
       "position_x_m": 0.0,

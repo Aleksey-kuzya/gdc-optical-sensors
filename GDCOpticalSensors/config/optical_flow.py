@@ -1649,6 +1649,15 @@ class SimulationSITLConfig(BaseModel):
             "Дополнительные аргументы командной строки для sim_vehicle.py."
         ),
     )
+    mission_file: str = Field(
+        default="",
+        description=(
+            "Путь к файлу миссии для загрузки по MAVLink при старте SITL "
+            "Относительно корня проекта, "
+            "например GDCOpticalSensors/utils/mission/mission_loiter.plan. "
+            "Пусто — не загружать."
+        ),
+    )
 
 
 class SimulationInitialStateConfig(BaseModel):

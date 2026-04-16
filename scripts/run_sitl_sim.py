@@ -24,6 +24,7 @@ import copy
 import difflib
 import json
 import os
+import shutil
 from pathlib import Path
 import random
 import signal
@@ -37,6 +38,35 @@ from typing import Optional
 
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _sitl_tcp_port_is_listening(port: int) -> bool:
+    """Проверить, что порт в состоянии LISTEN, без полного TCP-connect.
+
+    Краткое подключение socket.create_connection + close в тесте готовности
+    ломает типичный ArduPilot SITL (один клиент на SERIAL0): следующий
+    коннект pymavlink получает EOF до heartbeat.
+    """
+    needle = f":{port}"
+    for cmd in (["ss", "-tln"], ["netstat", "-tln"]):
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        except FileNotFoundError:
+            continue
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        if result.returncode != 0:
+            continue
+        for line in result.stdout.splitlines():
+            if needle in line and "LISTEN" in line.upper():
+                return True
+    return False
 
 
 def get_default_sitl_config():
@@ -76,6 +106,7 @@ def get_default_sitl_config():
                 "mavlink_port_in": 14551,
                 "mavlink_port_out": 14550,
                 "extra_args": "",
+                "mission_file": "",
             },
             "initial_state": {
                 "position_x_m": 0.0,
@@ -155,6 +186,7 @@ class SITLLauncher:
         wind_spd_max: float = 8.0,
         wind_spd_step: float = 0.8,
         wind_dir_step_deg: float = 20.0,
+        mission_file: Optional[str] = None,
     ):
         self.config_path = config_path
         self.ardupilot_path = ardupilot_path or self._find_ardupilot()
@@ -189,6 +221,7 @@ class SITLLauncher:
         self.wind_spd_max = max(self.wind_spd_min, wind_spd_max)
         self.wind_spd_step = max(0.0, wind_spd_step)
         self.wind_dir_step_deg = max(0.0, wind_dir_step_deg)
+        self.mission_file = mission_file
         self.python_exec = self._select_python_executable()
 
         self.sitl_process: Optional[subprocess.Popen] = None
@@ -199,6 +232,7 @@ class SITLLauncher:
         self._wind_stop_event = threading.Event()
         self.running = False
         self._stopping = False
+        self._resolved_mission_path: Optional[Path] = None
 
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -450,6 +484,22 @@ class SITLLauncher:
         config["simulation"]["sitl"]["instance"] = self.instance
         config["simulation"]["sitl"]["mavlink_port_out"] = self.sim_mav_port
 
+        sitl_cfg = config.setdefault("simulation", {}).setdefault("sitl", {})
+        if self.mission_file is not None:
+            sitl_cfg["mission_file"] = self.mission_file
+
+        mf_raw = str(sitl_cfg.get("mission_file", "") or "").strip()
+        if mf_raw:
+            from GDCOpticalSensors.utils.mavlink_mission_upload import (
+                resolve_mission_path,
+            )
+
+            self._resolved_mission_path = resolve_mission_path(
+                mf_raw, PROJECT_ROOT
+            )
+        else:
+            self._resolved_mission_path = None
+
         if self.video_window:
             kernel_cfg = config.setdefault("kernel", {})
             video_cfg = kernel_cfg.setdefault("video_output", {})
@@ -618,22 +668,35 @@ class SITLLauncher:
                 exit_code = self.sitl_process.returncode
                 print(f"ERROR: SITL exited with code {exit_code}")
                 return False
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=1):
-                    print(f"SITL TCP port {port} is ready")
-                    return True
-            except OSError:
-                time.sleep(interval)
-                interval = min(interval * 1.5, 3.0)
-        print(f"ERROR: SITL TCP port {port} not available after {timeout}s")
+            if _sitl_tcp_port_is_listening(port):
+                print(f"SITL TCP port {port} is listening")
+                return True
+            time.sleep(interval)
+            interval = min(interval * 1.5, 3.0)
+        if self.sitl_process.poll() is None and not shutil.which(
+            "ss"
+        ) and not shutil.which("netstat"):
+            print(
+                "WARNING: `ss`/`netstat` not found; cannot verify LISTEN. "
+                "Waiting 10s for SITL, then trying MAVLink heartbeat..."
+            )
+            time.sleep(10.0)
+            return True
+        print(
+            f"ERROR: SITL TCP port {port} not in LISTEN state after {timeout}s "
+            "(ensure SITL started; on Linux install `iproute2` for `ss`)"
+        )
         return False
 
-    def _wait_for_sitl_heartbeat(self, timeout: float = 30) -> bool:
-        """Wait for first MAVLink heartbeat from SITL."""
+    def _wait_for_sitl_heartbeat(self, timeout: float = 90) -> bool:
+        """Дождаться первого MAVLink heartbeat (несколько попыток при EOF)."""
         port = 5760 + self.instance
         endpoint = "tcp:127.0.0.1:{0}".format(port)
         print(
-            f"Waiting for SITL heartbeat on {endpoint} (timeout {timeout}s)..."
+            "Waiting for SITL heartbeat on {0} (up to ~{1}s, retries)...".format(
+                endpoint,
+                int(timeout),
+            )
         )
         try:
             from pymavlink import mavutil
@@ -644,26 +707,43 @@ class SITLLauncher:
             )
             return True
 
-        conn = None
-        try:
-            conn = mavutil.mavlink_connection(endpoint, autoreconnect=False)
-            heartbeat = conn.wait_heartbeat(timeout=timeout)
-            if heartbeat is None:
+        deadline = time.monotonic() + timeout
+        attempt = 0
+        while time.monotonic() < deadline:
+            attempt += 1
+            conn = None
+            per_try = min(20.0, max(5.0, deadline - time.monotonic()))
+            try:
+                conn = mavutil.mavlink_connection(endpoint, autoreconnect=False)
+                heartbeat = conn.wait_heartbeat(timeout=per_try)
+                if heartbeat is not None:
+                    print("SITL heartbeat is ready")
+                    return True
                 print(
-                    f"ERROR: No SITL heartbeat on {endpoint} after {timeout}s"
+                    f"WARNING: heartbeat attempt {attempt}: no HEARTBEAT yet "
+                    f"({per_try:.0f}s)"
                 )
-                return False
-            print("SITL heartbeat is ready")
-            return True
-        except Exception as e:
-            print(f"ERROR: Failed waiting SITL heartbeat: {e}")
-            return False
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            except Exception as e:
+                print(
+                    "WARNING: heartbeat attempt {0}: {1}".format(attempt, e)
+                )
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(2.0)
+
+        print(
+            "ERROR: No SITL heartbeat on {0} after {1}s".format(
+                endpoint,
+                int(timeout),
+            )
+        )
+        return False
 
     def _send_param(self, conn, name: str, value: float):
         """Send MAVLink PARAM_SET command."""
@@ -874,6 +954,22 @@ class SITLLauncher:
             return False
 
         self._cleanup_stale_sitl_tcp_clients()
+
+        if self._resolved_mission_path is not None:
+            from GDCOpticalSensors.utils.mavlink_mission_upload import (
+                upload_mission_file,
+            )
+
+            port = 5760 + self.instance
+            endpoint = "tcp:127.0.0.1:{0}".format(port)
+            if not upload_mission_file(
+                endpoint,
+                self._resolved_mission_path,
+                print_fn=print,
+            ):
+                self.stop()
+                return False
+
         if self.wind_spd is not None or self.wind_dir is not None:
             initial_spd = (
                 self.wind_spd
@@ -1137,6 +1233,16 @@ def main():
             "(default: 20.0)."
         ),
     )
+    parser.add_argument(
+        "--mission",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Загрузить миссию по MAVLink после старта SITL (QGC .plan или "
+            ".waypoints). Путь относительно корня проекта или абсолютный; "
+            "переопределяет simulation.sitl.mission_file в конфиге."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -1166,6 +1272,7 @@ def main():
         wind_spd_max=args.wind_spd_max,
         wind_spd_step=args.wind_spd_step,
         wind_dir_step_deg=args.wind_dir_step_deg,
+        mission_file=args.mission,
     )
 
     if launcher.start():
